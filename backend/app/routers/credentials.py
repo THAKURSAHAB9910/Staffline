@@ -60,7 +60,17 @@ def _to_out(cred: StaffCredential) -> StaffCredentialOut:
 def _load_credential_or_404(
     db: Session, cred_id: int, *, for_update: bool = False
 ) -> StaffCredential:
-    stmt = (
+    if for_update and db.bind is not None and db.bind.dialect.name != "sqlite":
+        locked = db.scalar(
+            select(StaffCredential)
+            .where(StaffCredential.id == cred_id)
+            .with_for_update(of=StaffCredential)
+        )
+        if locked is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Staff credential not found."
+            )
+    cred = db.scalar(
         select(StaffCredential)
         .options(
             joinedload(StaffCredential.staff),
@@ -69,9 +79,6 @@ def _load_credential_or_404(
         )
         .where(StaffCredential.id == cred_id)
     )
-    if for_update and db.bind is not None and db.bind.dialect.name != "sqlite":
-        stmt = stmt.with_for_update()
-    cred = db.scalar(stmt)
     if cred is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Staff credential not found."
