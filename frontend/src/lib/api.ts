@@ -1,0 +1,212 @@
+import type {
+  AuditLog,
+  CredentialStatus,
+  CredentialType,
+  StaffCredential,
+  StaffReadiness,
+  StaffRole,
+  StaffSummary,
+  TokenResponse,
+} from "./types";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem("staffline_token");
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(init.headers || {});
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") {
+        detail = data.detail;
+      } else if (Array.isArray(data?.detail)) {
+        detail = data.detail.map((d: { msg?: string }) => d.msg || JSON.stringify(d)).join("; ");
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiError(res.status, detail);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  login(work_email: string, password: string): Promise<TokenResponse> {
+    return request<TokenResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ work_email, password }),
+    });
+  },
+  async logout(): Promise<void> {
+    const token = getToken();
+    if (!token) return;
+    await fetch(`${API_BASE}/api/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => undefined);
+  },
+  me(): Promise<StaffSummary> {
+    return request<StaffSummary>("/api/auth/me");
+  },
+  listStaff(params?: { department?: string; search?: string }): Promise<StaffSummary[]> {
+    const qs = new URLSearchParams();
+    if (params?.department) qs.set("department", params.department);
+    if (params?.search) qs.set("search", params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<StaffSummary[]>(`/api/staff${suffix}`);
+  },
+  createStaff(payload: {
+    staff_code: string;
+    full_name: string;
+    work_email: string;
+    department: string;
+    job_role: string;
+    role: StaffRole;
+    password: string;
+  }): Promise<StaffSummary> {
+    return request<StaffSummary>("/api/staff", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  getStaff(staffId: number): Promise<StaffSummary> {
+    return request<StaffSummary>(`/api/staff/${staffId}`);
+  },
+  getStaffReadiness(staffId: number): Promise<StaffReadiness> {
+    return request<StaffReadiness>(`/api/staff/${staffId}/readiness`);
+  },
+  listCatalogue(includeInactive = false): Promise<CredentialType[]> {
+    return request<CredentialType[]>(
+      `/api/catalogue${includeInactive ? "?include_inactive=true" : ""}`
+    );
+  },
+  createCredentialType(payload: {
+    code: string;
+    name: string;
+    category: string;
+    description: string;
+    requires_verification: boolean;
+    is_required_for_readiness: boolean;
+    validity_period_days: number | null;
+    requires_expiry_date: boolean;
+  }): Promise<CredentialType> {
+    return request<CredentialType>("/api/catalogue", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCredentialType(
+    typeId: number,
+    payload: Partial<
+      Pick<
+        CredentialType,
+        | "name"
+        | "category"
+        | "description"
+        | "requires_verification"
+        | "is_required_for_readiness"
+        | "validity_period_days"
+        | "requires_expiry_date"
+        | "is_active"
+      >
+    >
+  ): Promise<CredentialType> {
+    return request<CredentialType>(`/api/catalogue/${typeId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+  listCredentials(params?: { staff_id?: number; status?: CredentialStatus }): Promise<StaffCredential[]> {
+    const qs = new URLSearchParams();
+    if (params?.staff_id !== undefined) qs.set("staff_id", String(params.staff_id));
+    if (params?.status) qs.set("status", params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<StaffCredential[]>(`/api/credentials${suffix}`);
+  },
+  submitCredential(payload: {
+    credential_type_id: number;
+    issue_date: string;
+    expiry_date: string | null;
+    notes: string | null;
+  }): Promise<StaffCredential> {
+    return request<StaffCredential>("/api/credentials", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  resubmitCredential(
+    credId: number,
+    payload: { issue_date: string; expiry_date: string | null; notes: string | null }
+  ): Promise<StaffCredential> {
+    return request<StaffCredential>(`/api/credentials/${credId}/resubmit`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  uploadCredentialDocument(credId: number, file: File): Promise<StaffCredential> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<StaffCredential>(`/api/credentials/${credId}/document`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  async downloadCredentialDocument(credId: number, fallbackName: string): Promise<void> {
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/api/credentials/${credId}/document`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Unable to download document (${res.status}).`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fallbackName || `credential-${credId}-evidence`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+  transitionCredential(
+    credId: number,
+    payload: { target_status: CredentialStatus; rejection_reason?: string }
+  ): Promise<StaffCredential> {
+    return request<StaffCredential>(`/api/credentials/${credId}/transition`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  listAuditLogs(limit = 100): Promise<AuditLog[]> {
+    return request<AuditLog[]>(`/api/audit?limit=${limit}`);
+  },
+};

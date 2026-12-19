@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: staffline
+          POSTGRES_PASSWORD: staffline_ci_password
+          POSTGRES_DB: staffline_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgresql+psycopg://staffline:staffline_ci_password@localhost:5432/staffline_test
+      TEST_DATABASE_URL: postgresql+psycopg://staffline:staffline_ci_password@localhost:5432/staffline_test
+      SECRET_KEY: ci-ephemeral-secret-key-not-for-production
+      UPLOAD_DIR: /tmp/staffline-ci-uploads
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+      - name: Run Alembic migrations
+        run: alembic upgrade head
+      - name: Run backend tests
+        run: pytest -v
+
+  frontend-and-e2e:
+    runs-on: ubuntu-latest
+    needs: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: staffline
+          POSTGRES_PASSWORD: staffline_ci_password
+          POSTGRES_DB: staffline_e2e
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://staffline:staffline_ci_password@localhost:5432/staffline_e2e
+      SECRET_KEY: ci-ephemeral-secret-key-not-for-production
+      UPLOAD_DIR: /tmp/staffline-ci-e2e-uploads
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Migrate and seed database
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          python -m app.seed
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci || npm install
+      - name: Typecheck and build frontend
+        working-directory: frontend
+        run: |
+          npx tsc --noEmit
+          npm run build
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E tests
+        working-directory: frontend
+        run: npx playwright test

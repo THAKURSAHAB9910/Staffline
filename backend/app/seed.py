@@ -1,0 +1,250 @@
+import hashlib
+from datetime import UTC, date, datetime, timedelta
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.database import SessionLocal
+from app.models import (
+    CredentialStatus,
+    CredentialType,
+    EmploymentStatus,
+    StaffCredential,
+    StaffProfile,
+    StaffRole,
+)
+from app.security import hash_password
+from app.services.audit import record_audit_event
+
+SYNTHETIC_PASSWORD = "StafflineDemo2026!"
+
+
+def _create_synthetic_doc(label: str) -> tuple[str, str, str, int, str]:
+    settings = get_settings()
+    settings.upload_path.mkdir(parents=True, exist_ok=True)
+    content = (
+        f"SYNTHETIC DEMO DOCUMENT - NOT REAL DATA\n"
+        f"Label: {label}\n"
+        f"Generated: {datetime.now(UTC).isoformat()}\n"
+    ).encode()
+    storage_key = f"{uuid4().hex}.txt"
+    (settings.upload_path / storage_key).write_bytes(content)
+    sha256 = hashlib.sha256(content).hexdigest()
+    return f"{label.lower().replace(' ', '_')}.txt", storage_key, "text/plain", len(content), sha256
+
+
+def seed_database(db: Session) -> None:
+    if db.scalar(select(StaffProfile.id).limit(1)) is not None:
+        return
+
+    today = datetime.now(UTC).date()
+
+    staff_records = [
+        StaffProfile(
+            staff_code="STF-0001",
+            full_name="Synthetic Admin (Demo)",
+            work_email="admin@staffline.local",
+            department="Operations",
+            job_role="Workforce Compliance Administrator",
+            employment_status=EmploymentStatus.ACTIVE,
+            role=StaffRole.ADMIN,
+            password_hash=hash_password(SYNTHETIC_PASSWORD),
+        ),
+        StaffProfile(
+            staff_code="STF-1001",
+            full_name="Synthetic ED Manager (Demo)",
+            work_email="manager.ed@staffline.local",
+            department="Emergency",
+            job_role="Emergency Department Nurse Manager",
+            employment_status=EmploymentStatus.ACTIVE,
+            role=StaffRole.MANAGER,
+            password_hash=hash_password(SYNTHETIC_PASSWORD),
+        ),
+        StaffProfile(
+            staff_code="STF-1002",
+            full_name="Synthetic ICU Manager (Demo)",
+            work_email="manager.icu@staffline.local",
+            department="ICU",
+            job_role="ICU Operations Manager",
+            employment_status=EmploymentStatus.ACTIVE,
+            role=StaffRole.MANAGER,
+            password_hash=hash_password(SYNTHETIC_PASSWORD),
+        ),
+        StaffProfile(
+            staff_code="STF-2001",
+            full_name="Synthetic Nurse One (Demo)",
+            work_email="nurse.ed1@staffline.local",
+            department="Emergency",
+            job_role="Registered Nurse",
+            employment_status=EmploymentStatus.ACTIVE,
+            role=StaffRole.STAFF,
+            password_hash=hash_password(SYNTHETIC_PASSWORD),
+        ),
+        StaffProfile(
+            staff_code="STF-2002",
+            full_name="Synthetic Nurse Two (Demo)",
+            work_email="nurse.ed2@staffline.local",
+            department="Emergency",
+            job_role="Triage Nurse",
+            employment_status=EmploymentStatus.ACTIVE,
+            role=StaffRole.STAFF,
+            password_hash=hash_password(SYNTHETIC_PASSWORD),
+        ),
+        StaffProfile(
+            staff_code="STF-3001",
+            full_name="Synthetic ICU Tech (Demo)",
+            work_email="tech.icu1@staffline.local",
+            department="ICU",
+            job_role="Critical Care Technician",
+            employment_status=EmploymentStatus.ON_LEAVE,
+            role=StaffRole.STAFF,
+            password_hash=hash_password(SYNTHETIC_PASSWORD),
+        ),
+    ]
+    db.add_all(staff_records)
+    db.flush()
+
+    by_code = {s.staff_code: s for s in staff_records}
+
+    cred_types = [
+        CredentialType(
+            code="RN_LICENSE",
+            name="State Nursing License",
+            category="Licensure",
+            description="Active state nursing licensure required for clinical patient-care roles.",
+            requires_verification=True,
+            is_required_for_readiness=True,
+            validity_period_days=730,
+            requires_expiry_date=True,
+            is_active=True,
+        ),
+        CredentialType(
+            code="BLS_CERT",
+            name="Basic Life Support (BLS)",
+            category="Clinical Certification",
+            description="Current Basic Life Support certification for healthcare providers.",
+            requires_verification=True,
+            is_required_for_readiness=True,
+            validity_period_days=730,
+            requires_expiry_date=True,
+            is_active=True,
+        ),
+        CredentialType(
+            code="ACLS_CERT",
+            name="Advanced Cardiac Life Support (ACLS)",
+            category="Clinical Certification",
+            description="Advanced cardiac life support certification for acute care units.",
+            requires_verification=True,
+            is_required_for_readiness=False,
+            validity_period_days=730,
+            requires_expiry_date=True,
+            is_active=True,
+        ),
+        CredentialType(
+            code="HIPAA_TRAINING",
+            name="Annual Privacy & Compliance Training",
+            category="Compliance",
+            description="Annual workforce privacy and operational compliance attestation.",
+            requires_verification=False,
+            is_required_for_readiness=True,
+            validity_period_days=365,
+            requires_expiry_date=True,
+            is_active=True,
+        ),
+    ]
+    db.add_all(cred_types)
+    db.flush()
+    ctypes = {c.code: c for c in cred_types}
+
+    doc1 = _create_synthetic_doc("Synthetic RN License ED1")
+    doc2 = _create_synthetic_doc("Synthetic BLS Cert ED1")
+    doc3 = _create_synthetic_doc("Synthetic RN License ED2")
+    doc4 = _create_synthetic_doc("Synthetic BLS Expired ICU1")
+
+    ed_manager = by_code["STF-1001"]
+    nurse_ed1 = by_code["STF-2001"]
+    nurse_ed2 = by_code["STF-2002"]
+    tech_icu1 = by_code["STF-3001"]
+
+    seeded_creds = [
+        StaffCredential(
+            staff_id=nurse_ed1.id,
+            credential_type_id=ctypes["RN_LICENSE"].id,
+            issue_date=today - timedelta(days=120),
+            expiry_date=today + timedelta(days=610),
+            submission_status="SUBMITTED",
+            verification_status=CredentialStatus.VERIFIED,
+            verified_by_id=ed_manager.id,
+            verified_at=datetime.now(UTC) - timedelta(days=118),
+            source_document_original_name=doc1[0],
+            source_document_storage_key=doc1[1],
+            source_document_content_type=doc1[2],
+            source_document_size_bytes=doc1[3],
+            source_document_sha256=doc1[4],
+        ),
+        StaffCredential(
+            staff_id=nurse_ed1.id,
+            credential_type_id=ctypes["BLS_CERT"].id,
+            issue_date=today - timedelta(days=10),
+            expiry_date=today + timedelta(days=720),
+            submission_status="SUBMITTED",
+            verification_status=CredentialStatus.PENDING,
+            source_document_original_name=doc2[0],
+            source_document_storage_key=doc2[1],
+            source_document_content_type=doc2[2],
+            source_document_size_bytes=doc2[3],
+            source_document_sha256=doc2[4],
+        ),
+        StaffCredential(
+            staff_id=nurse_ed2.id,
+            credential_type_id=ctypes["RN_LICENSE"].id,
+            issue_date=today - timedelta(days=30),
+            expiry_date=today + timedelta(days=700),
+            submission_status="SUBMITTED",
+            verification_status=CredentialStatus.REJECTED,
+            verified_by_id=ed_manager.id,
+            verified_at=datetime.now(UTC) - timedelta(days=5),
+            rejection_reason="Uploaded scan is cropped; please resubmit full license document.",
+            source_document_original_name=doc3[0],
+            source_document_storage_key=doc3[1],
+            source_document_content_type=doc3[2],
+            source_document_size_bytes=doc3[3],
+            source_document_sha256=doc3[4],
+        ),
+        StaffCredential(
+            staff_id=tech_icu1.id,
+            credential_type_id=ctypes["BLS_CERT"].id,
+            issue_date=date(today.year - 2, 1, 15),
+            expiry_date=today - timedelta(days=14),
+            submission_status="SUBMITTED",
+            verification_status=CredentialStatus.VERIFIED,
+            verified_by_id=by_code["STF-1002"].id,
+            verified_at=datetime.now(UTC) - timedelta(days=365),
+            source_document_original_name=doc4[0],
+            source_document_storage_key=doc4[1],
+            source_document_content_type=doc4[2],
+            source_document_size_bytes=doc4[3],
+            source_document_sha256=doc4[4],
+        ),
+    ]
+    db.add_all(seeded_creds)
+    db.flush()
+
+    record_audit_event(
+        db,
+        actor=by_code["STF-0001"],
+        action="SYSTEM_SEEDED",
+        entity_type="system",
+        entity_id="seed",
+        summary="Initialized synthetic demonstration workforce and credential records.",
+        details={"staff_count": len(staff_records), "credential_type_count": len(cred_types)},
+    )
+    db.commit()
+
+
+if __name__ == "__main__":
+    with SessionLocal() as session:
+        seed_database(session)
+    print("Synthetic seed completed.")
