@@ -1,3 +1,4 @@
+import os
 from collections.abc import Generator
 from pathlib import Path
 
@@ -15,29 +16,36 @@ from app.security import create_access_token, hash_password
 
 @pytest.fixture()
 def test_db_and_uploads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    db_file = tmp_path / "test_staffline.db"
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    external_db_url = os.environ.get("TEST_DATABASE_URL")
+    if external_db_url:
+        db_url = external_db_url
+        engine = create_engine(db_url, pool_pre_ping=True)
+    else:
+        db_file = tmp_path / "test_staffline.db"
+        db_url = f"sqlite:///{db_file}"
+        engine = create_engine(db_url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(engine, "connect")
+        def _pragma(dbapi_conn, _record):
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.close()
+
+    monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("UPLOAD_DIR", str(upload_dir))
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-pytest-32-chars-minimum")
     get_settings.cache_clear()
 
-    engine = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
-
-    @event.listens_for(engine, "connect")
-    def _pragma(dbapi_conn, _record):
-        cur = dbapi_conn.cursor()
-        cur.execute("PRAGMA foreign_keys=ON")
-        cur.close()
-
+    Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     TestingSession = sessionmaker(
         bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
     )
 
-    yield engine, TestingSession, db_file, upload_dir
+    yield engine, TestingSession, db_url, upload_dir
 
     Base.metadata.drop_all(bind=engine)
     engine.dispose()

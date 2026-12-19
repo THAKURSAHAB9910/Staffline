@@ -38,9 +38,16 @@ jobs:
           python-version: "3.12"
       - name: Install backend dependencies
         run: pip install -r requirements.txt
-      - name: Run Alembic migrations
-        run: alembic upgrade head
-      - name: Run backend tests
+      - name: Run Ruff lint and format check
+        run: |
+          ruff check app tests
+          ruff format --check app tests
+      - name: Run Alembic upgrade/downgrade cycle on PostgreSQL 16
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+      - name: Run backend tests against PostgreSQL 16
         run: pytest -v
 
   frontend-and-e2e:
@@ -76,7 +83,7 @@ jobs:
       - name: Install backend dependencies
         working-directory: backend
         run: pip install -r requirements.txt
-      - name: Migrate and seed database
+      - name: Migrate and seed PostgreSQL 16 database
         working-directory: backend
         run: |
           alembic upgrade head
@@ -84,14 +91,47 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci || npm install
-      - name: Typecheck and build frontend
+      - name: Typecheck, lint, and build frontend
         working-directory: frontend
         run: |
           npx tsc --noEmit
+          npm run lint
           npm run build
       - name: Install Playwright browsers
         working-directory: frontend
         run: npx playwright install --with-deps chromium
-      - name: Run Playwright E2E tests
-        working-directory: frontend
-        run: npx playwright test
+      - name: Start servers and run Playwright E2E tests
+        run: |
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000) &
+          BACKEND_PID=$!
+          (cd frontend && npx next start -p 3000) &
+          FRONTEND_PID=$!
+          trap "kill $BACKEND_PID $FRONTEND_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null && curl -fsS http://127.0.0.1:3000/login >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8000/health >/dev/null
+          curl -fsS http://127.0.0.1:3000/login >/dev/null
+          cd frontend && npx playwright test
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Docker Compose configuration
+        run: docker compose config -q
+      - name: Build backend and frontend Docker images
+        run: |
+          docker build -t staffline-backend:ci ./backend
+          docker build -t staffline-frontend:ci ./frontend
+      - name: Verify non-root execution and private upload permissions
+        run: |
+          test "$(docker run --rm --entrypoint id staffline-backend:ci -un)" = "staffline"
+          test "$(docker run --rm --entrypoint stat staffline-backend:ci -c '%a' /var/lib/staffline/uploads)" = "700"
+          test "$(docker run --rm --entrypoint id staffline-frontend:ci -un)" = "staffline"
