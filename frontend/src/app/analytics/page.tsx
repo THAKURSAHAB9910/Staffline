@@ -557,18 +557,19 @@ export default function AnalyticsPage() {
             {user?.role === "ADMIN" && (
               <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                 <h2 className="text-base font-semibold text-slate-900">
-                  Google Form Submissions — Auto-Categorization & Task Assignment
+                  Flexible CSV Ingestion — Auto-Categorization & Task Assignment
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
-                  Upload a Google Forms CSV export. Staffline automatically categorizes applicants
-                  vs existing staff, assigns missing required credentials, and lets you manually
-                  edit any row before applying.
+                  Upload any staff/applicant CSV file (Google Forms, spreadsheets, HR exports; up to
+                  2,000 rows / 10 MB). Staffline automatically separates new applicants from
+                  existing staff, assigns missing required credentials, and lets you manually edit
+                  any row before applying.
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-end gap-4">
                   <div>
                     <label htmlFor="gform-file" className="block text-xs font-medium text-slate-700">
-                      Google Form CSV File
+                      CSV Data File (Any Format)
                     </label>
                     <input
                       id="gform-file"

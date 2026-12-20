@@ -726,20 +726,38 @@ def run_workforce_etl(
 
 
 _GFORM_ALIASES: dict[str, tuple[str, ...]] = {
-    "work_email": ("work_email", "email address", "email", "work email", "e-mail"),
-    "full_name": ("full_name", "full name", "name", "applicant name", "staff name"),
-    "staff_code": ("staff_code", "staff code", "employee id", "employee code"),
-    "department": ("department", "unit", "team", "ward"),
-    "job_role": ("job_role", "job role", "role", "position", "title"),
+    "work_email": (
+        "work_email",
+        "email address",
+        "email",
+        "work email",
+        "e-mail",
+        "applicant email",
+        "staff email",
+    ),
+    "full_name": (
+        "full_name",
+        "full name",
+        "name",
+        "applicant name",
+        "staff name",
+        "employee name",
+    ),
+    "staff_code": ("staff_code", "staff code", "employee id", "employee code", "id"),
+    "department": ("department", "dept", "unit", "team", "ward", "division"),
+    "job_role": ("job_role", "job role", "role", "position", "title", "job title"),
     "credential_code": (
         "credential_code",
         "credential",
         "credentials",
         "certification",
+        "certifications",
         "task",
+        "tasks",
         "requested credential",
+        "license",
     ),
-    "notes": ("notes", "comments", "reason", "details"),
+    "notes": ("notes", "comments", "reason", "details", "description"),
 }
 
 

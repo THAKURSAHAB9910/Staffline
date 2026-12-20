@@ -27,7 +27,7 @@ from app.services.data_engineering import (
 
 router = APIRouter(prefix="/api/data-engineering", tags=["Data Engineering"])
 
-MAX_CSV_BYTES = 2 * 1024 * 1024
+MAX_CSV_BYTES = 10 * 1024 * 1024
 
 
 def _job_to_out(job: DataImportJob) -> DataImportJobOut:
