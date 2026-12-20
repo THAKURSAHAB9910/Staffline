@@ -23,22 +23,115 @@ function formatRate(val: number | null): string {
 }
 
 const MAX_CSV_UPLOAD_BYTES = 10 * 1024 * 1024;
-const SAFE_SAMPLE_SLICE_BYTES = 8 * 1024 * 1024;
-const SAFE_SAMPLE_MAX_ROWS = 250;
+const MAX_SAFE_ROWS = 5000;
+const WIDE_COL_KEEP_LIMIT = 30;
 
-async function extractSafeCsvSample(file: File): Promise<File> {
-  const chunkText = await file.slice(0, SAFE_SAMPLE_SLICE_BYTES).text();
-  const lines = chunkText.split(/\r?\n/);
-  // Drop trailing partial line if sliced mid-file
-  if (file.size > SAFE_SAMPLE_SLICE_BYTES && lines.length > 1) {
-    lines.pop();
+function parseDelimitedLine(line: string, sep: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
   }
-  const nonEmpty = lines.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length < 2) {
-    throw new Error("Could not find at least one header row and one data row in the first 8 MB.");
+  out.push(cur);
+  return out;
+}
+
+function escapeCsvCell(val: string): string {
+  if (/[",\r\n]/.test(val)) {
+    return `"${val.replace(/"/g, '""')}"`;
   }
-  const sampled = nonEmpty.slice(0, SAFE_SAMPLE_MAX_ROWS + 1).join("\n") + "\n";
-  return new File([sampled], `sample_${file.name}`, { type: "text/csv" });
+  return val;
+}
+
+async function compactLargeDelimitedFile(file: File): Promise<File> {
+  const reader = file.stream().getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let buffer = "";
+  let headerCols: string[] | null = null;
+  let keepIndices: number[] | null = null;
+  let sep = ",";
+  const outLines: string[] = [];
+  let dataCount = 0;
+  let doneReading = false;
+
+  const pushLine = (rawLine: string) => {
+    const trimmed = rawLine.replace(/\r$/, "");
+    if (!trimmed.trim()) return;
+    if (headerCols === null) {
+      const tabCnt = (trimmed.match(/\t/g) || []).length;
+      const semiCnt = (trimmed.match(/;/g) || []).length;
+      const commaCnt = (trimmed.match(/,/g) || []).length;
+      if (tabCnt > commaCnt && tabCnt >= semiCnt) sep = "\t";
+      else if (semiCnt > commaCnt) sep = ";";
+
+      headerCols = parseDelimitedLine(trimmed, sep);
+      if (headerCols.length > WIDE_COL_KEEP_LIMIT) {
+        const picked = new Set<number>();
+        const priorityRe =
+          /(email|name|staff|code|fips|cnty|county|state|st_|dept|unit|role|title|prov|hpsa|discipline|cred|note)/i;
+        headerCols.forEach((h, i) => {
+          if (priorityRe.test(h) && picked.size < WIDE_COL_KEEP_LIMIT) picked.add(i);
+        });
+        for (let i = 0; i < headerCols.length && picked.size < WIDE_COL_KEEP_LIMIT; i += 1) {
+          picked.add(i);
+        }
+        keepIndices = Array.from(picked).sort((a, b) => a - b);
+      }
+      const colsToWrite = keepIndices ? keepIndices.map((idx) => headerCols![idx]) : headerCols;
+      outLines.push(colsToWrite.map(escapeCsvCell).join(","));
+      return;
+    }
+
+    if (dataCount >= MAX_SAFE_ROWS) {
+      doneReading = true;
+      return;
+    }
+    if (keepIndices) {
+      const rowCols = parseDelimitedLine(trimmed, sep);
+      outLines.push(keepIndices.map((idx) => escapeCsvCell(rowCols[idx] ?? "")).join(","));
+    } else if (sep !== ",") {
+      const rowCols = parseDelimitedLine(trimmed, sep);
+      outLines.push(rowCols.map(escapeCsvCell).join(","));
+    } else {
+      outLines.push(trimmed);
+    }
+    dataCount += 1;
+  };
+
+  while (!doneReading) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nlIdx = buffer.indexOf("\n");
+    while (nlIdx !== -1 && !doneReading) {
+      pushLine(buffer.slice(0, nlIdx));
+      buffer = buffer.slice(nlIdx + 1);
+      nlIdx = buffer.indexOf("\n");
+    }
+  }
+  await reader.cancel().catch(() => undefined);
+  buffer += decoder.decode();
+  if (!doneReading && buffer.trim()) {
+    pushLine(buffer);
+  }
+  if (dataCount === 0) {
+    throw new Error("Could not extract any data rows from the uploaded file.");
+  }
+  return new File([outLines.join("\n") + "\n"], `compacted_${file.name}`, { type: "text/csv" });
 }
 
 export default function AnalyticsPage() {
@@ -188,28 +281,35 @@ export default function AnalyticsPage() {
 
   async function handleGformPreview() {
     if (!gformFile || gformBusy) return;
-    if (gformFile.size > MAX_CSV_UPLOAD_BYTES) {
-      const sizeMb = (gformFile.size / (1024 * 1024)).toFixed(1);
-      setGformError(
-        `File '${gformFile.name}' (${sizeMb} MB) exceeds the 10 MB limit. Click 'Extract Safe Sample' to slice the first ${SAFE_SAMPLE_MAX_ROWS} rows within 8 MB.`
-      );
-      return;
+    let targetFile = gformFile;
+    if (targetFile.size > MAX_CSV_UPLOAD_BYTES) {
+      const lowerName = targetFile.name.toLowerCase();
+      if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".json") || lowerName.endsWith(".ndjson")) {
+        const sizeMb = (targetFile.size / (1024 * 1024)).toFixed(1);
+        setGformError(
+          `File '${targetFile.name}' (${sizeMb} MB) exceeds the 10 MB limit for Excel/JSON uploads. Please keep .xlsx/.json files under 10 MB and 5,000 rows.`
+        );
+        return;
+      }
+      setGformBusy(true);
+      setGformError(null);
+      try {
+        targetFile = await compactLargeDelimitedFile(targetFile);
+        if (targetFile.size > MAX_CSV_UPLOAD_BYTES) {
+          setGformError(
+            `Even after selecting key columns and up to ${MAX_SAFE_ROWS} rows, '${gformFile.name}' still exceeded 10 MB. Split into smaller batches.`
+          );
+          setGformBusy(false);
+          return;
+        }
+        setGformFile(targetFile);
+      } catch (err) {
+        setGformError(err instanceof Error ? err.message : "Failed to stream oversized CSV file.");
+        setGformBusy(false);
+        return;
+      }
     }
-    await runGformPreviewWithFile(gformFile);
-  }
-
-  async function handleExtractAndPreviewSample() {
-    if (!gformFile || gformBusy) return;
-    setGformError(null);
-    setError(null);
-    try {
-      const sampled = await extractSafeCsvSample(gformFile);
-      setGformFile(sampled);
-      await runGformPreviewWithFile(sampled);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Unable to extract CSV sample.";
-      setGformError(msg);
-    }
+    await runGformPreviewWithFile(targetFile);
   }
 
   async function handleGformApply() {
@@ -758,24 +858,24 @@ export default function AnalyticsPage() {
             {user?.role === "ADMIN" && (
               <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                 <h2 className="text-base font-semibold text-slate-900">
-                  Flexible CSV Ingestion — Auto-Categorization & Task Assignment
+                  Flexible Data Ingestion — Auto-Categorization & Task Assignment
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
-                  Upload any staff/applicant CSV file or public healthcare workforce CSV (Google
-                  Forms, spreadsheets, HRSA/CMS exports; up to 5,000 rows / 10 MB). Staffline
-                  automatically separates new applicants from existing staff, assigns missing
-                  required credentials, and lets you manually edit any row before applying.
+                  Upload any file format (CSV, TSV, TXT, Excel .xlsx, or JSON; up to 5,000 rows).
+                  Large wide CSV files (such as multi-thousand-column HRSA exports) are
+                  automatically compacted in-browser up to 5,000 rows so they preview and apply
+                  cleanly.
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-end gap-4">
                   <div>
                     <label htmlFor="gform-file" className="block text-xs font-medium text-slate-700">
-                      CSV Data File (Any Format · Up to 5,000 rows, 10 MB max per import)
+                      Data File (CSV, TSV, TXT, XLSX, JSON · Up to 5,000 rows)
                     </label>
                     <input
                       id="gform-file"
                       type="file"
-                      accept=".csv,text/csv"
+                      accept=".csv,.tsv,.txt,.json,.ndjson,.xlsx,text/csv,text/tab-separated-values,text/plain,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                       onChange={(e) => {
                         setGformFile(e.target.files?.[0] ?? null);
                         setGformPreview(null);
@@ -793,16 +893,6 @@ export default function AnalyticsPage() {
                   >
                     {gformBusy ? "Processing..." : "Preview & Categorize"}
                   </button>
-                  {gformFile && gformFile.size > MAX_CSV_UPLOAD_BYTES && (
-                    <button
-                      type="button"
-                      disabled={gformBusy}
-                      onClick={handleExtractAndPreviewSample}
-                      className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                    >
-                      Extract Safe Sample (&le; 8 MB) &amp; Preview
-                    </button>
-                  )}
                   {gformPreview && (
                     <button
                       type="button"
@@ -810,7 +900,7 @@ export default function AnalyticsPage() {
                       onClick={handleGformApply}
                       className="rounded bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                     >
-                      Apply Categorized Assignments
+                      {gformBusy ? "Applying..." : "Apply Categorized Assignments"}
                     </button>
                   )}
                   <Link

@@ -434,3 +434,83 @@ def test_hrsa_ahrf_and_hpsa_public_csv_ingestion(client: TestClient, db, actors)
     )
     assert reprev.status_code == 200
     assert reprev.json()["category_summary"]["NEW_APPLICANT_ONBOARDING"] == 0
+
+
+def test_universal_tabular_formats_5000_rows_xlsx_json_tsv_and_arbitrary_schema(
+    client: TestClient, actors
+):
+    import io
+    import json
+
+    import openpyxl
+
+    admin = actors["admin"]
+
+    # 1. Semicolon CSV with cp1252 bytes & arbitrary column names (no email column)
+    semi_bytes = "Clinic Name;Region;Specialty\nSaint-Ren\xe9 Clinic;North;Cardiology\n".encode(
+        "cp1252"
+    )
+    semi_prev = client.post(
+        "/api/data-engineering/forms/preview",
+        headers=auth_headers(admin),
+        files={"file": ("clinics.csv", semi_bytes, "text/csv")},
+    )
+    assert semi_prev.status_code == 200
+    assert semi_prev.json()["valid_rows"] == 1
+    assert semi_prev.json()["rows"][0]["staff_code"].startswith("IMP-")
+
+    # 2. JSON array dataset
+    json_bytes = json.dumps(
+        [{"site": "Metro Urgent Care", "zone": "West", "focus": "Triage"}]
+    ).encode()
+    json_app = client.post(
+        "/api/data-engineering/forms/apply",
+        headers=auth_headers(admin),
+        files={"file": ("sites.json", json_bytes, "application/json")},
+    )
+    assert json_app.status_code == 200
+    assert json_app.json()["new_staff_created"] == 1
+
+    # 3. Excel (.xlsx) dataset
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Provider", "Ward", "Role Title"])
+    ws.append(["North Valley Hub", "Pediatrics", "Charge Nurse"])
+    xlsx_buf = io.BytesIO()
+    wb.save(xlsx_buf)
+    xlsx_app = client.post(
+        "/api/data-engineering/forms/apply",
+        headers=auth_headers(admin),
+        files={
+            "file": (
+                "roster.xlsx",
+                xlsx_buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert xlsx_app.status_code == 200
+    assert xlsx_app.json()["new_staff_created"] == 1
+
+    # 4. Full 5,000-row batch apply works quickly; 5,001 rows rejected with 400
+    tsv_5k = (
+        "Email Address\tFull Name\tDepartment\tJob Role\n"
+        + "\n".join(f"u{i}@staffline.local\tUser {i}\tEmergency\tRN" for i in range(5000))
+    ).encode()
+    app_5k = client.post(
+        "/api/data-engineering/forms/apply",
+        headers=auth_headers(admin),
+        files={"file": ("batch5k.tsv", tsv_5k, "text/tab-separated-values")},
+    )
+    assert app_5k.status_code == 200
+    assert app_5k.json()["total_rows"] == 5000
+    assert app_5k.json()["new_staff_created"] == 5000
+
+    tsv_5001 = (tsv_5k.decode() + "\nu5001@staffline.local\tUser 5001\tEmergency\tRN\n").encode()
+    over_5k = client.post(
+        "/api/data-engineering/forms/preview",
+        headers=auth_headers(admin),
+        files={"file": ("batch5001.tsv", tsv_5001, "text/tab-separated-values")},
+    )
+    assert over_5k.status_code == 400
+    assert "5000" in over_5k.json()["detail"]

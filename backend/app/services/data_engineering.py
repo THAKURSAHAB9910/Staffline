@@ -36,7 +36,7 @@ from app.models import (
 from app.security import hash_password
 from app.services.audit import record_audit_event
 from app.services.readiness import compute_staff_readiness
-from app.services.scd2 import backfill_all_staff_scd2, sync_staff_scd2
+from app.services.scd2 import backfill_all_staff_scd2, compute_staff_attribute_hash, sync_staff_scd2
 
 # Tested safe synchronous bound (5,000 rows: ~0.51s preview / ~13.74s apply / ~10 MB peak RAM)
 MAX_IMPORT_ROWS = 5_000
@@ -141,16 +141,41 @@ DATA_CONTRACTS: list[dict[str, Any]] = [
 ]
 
 
-def _parse_csv_rows(raw_bytes: bytes) -> list[dict[str, str]]:
-    try:
-        text = raw_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="CSV file must be valid UTF-8 text.",
-        ) from exc
+def _decode_tabular_text(raw_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Tabular file could not be decoded as text.",
+    )
 
-    reader = csv.DictReader(io.StringIO(text))
+
+def _detect_csv_delimiter(sample_text: str) -> str:
+    first_lines = "\n".join(sample_text.splitlines()[:5])
+    if first_lines.strip():
+        try:
+            dialect = csv.Sniffer().sniff(first_lines, delimiters=",;\t|")
+            return dialect.delimiter
+        except csv.Error:
+            pass
+    header = sample_text.splitlines()[0] if sample_text else ""
+    best = ","
+    best_cnt = header.count(",")
+    for sep in ("\t", ";", "|"):
+        cnt = header.count(sep)
+        if cnt > best_cnt:
+            best = sep
+            best_cnt = cnt
+    return best
+
+
+def _parse_csv_rows(raw_bytes: bytes) -> list[dict[str, str]]:
+    text = _decode_tabular_text(raw_bytes)
+    delimiter = _detect_csv_delimiter(text)
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     if not reader.fieldnames:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -165,6 +190,96 @@ def _parse_csv_rows(raw_bytes: bytes) -> list[dict[str, str]]:
             )
         rows.append(row)
     return rows
+
+
+def _parse_any_tabular_rows(raw_bytes: bytes, filename: str) -> list[dict[str, str]]:
+    ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
+    if ext == ".xlsx" or raw_bytes[:4] == b"PK\x03\x04":
+        try:
+            import openpyxl
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Excel (.xlsx) support library is unavailable.",
+            ) from exc
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            row_iter = ws.iter_rows(values_only=True)
+            header_tuple = next(row_iter, None)
+            if not header_tuple:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Excel workbook is empty or missing header row.",
+                )
+            headers = [
+                str(h).strip() if h is not None and str(h).strip() else f"col_{i + 1}"
+                for i, h in enumerate(header_tuple)
+            ]
+            rows: list[dict[str, str]] = []
+            for count, vals in enumerate(row_iter, start=1):
+                if count > MAX_IMPORT_ROWS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"File exceeds maximum {MAX_IMPORT_ROWS} rows per import.",
+                    )
+                if not any(v is not None and str(v).strip() for v in vals):
+                    continue
+                row_dict = {
+                    headers[i]: (
+                        str(vals[i]).strip() if i < len(vals) and vals[i] is not None else ""
+                    )
+                    for i in range(len(headers))
+                }
+                rows.append(row_dict)
+            if not rows:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Excel workbook contains no non-empty data rows.",
+                )
+            return rows
+        finally:
+            wb.close()
+
+    if ext in {".json", ".ndjson"} or raw_bytes.lstrip()[:1] in {b"[", b"{"}:
+        text = _decode_tabular_text(raw_bytes).strip()
+        records: list[dict[str, Any]] = []
+        try:
+            loaded = json.loads(text)
+            if isinstance(loaded, list):
+                records = [r for r in loaded if isinstance(r, dict)]
+            elif isinstance(loaded, dict):
+                for key in ("rows", "data", "records", "items"):
+                    if isinstance(loaded.get(key), list):
+                        records = [r for r in loaded[key] if isinstance(r, dict)]
+                        break
+                if not records:
+                    records = [loaded]
+        except ValueError:
+            # Fallback to NDJSON (line-delimited JSON objects)
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        records.append(obj)
+                except ValueError:
+                    records = []
+                    break
+        if records:
+            if len(records) > MAX_IMPORT_ROWS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"JSON dataset exceeds maximum {MAX_IMPORT_ROWS} rows per import.",
+                )
+            return [
+                {str(k): ("" if v is None else str(v).strip()) for k, v in rec.items()}
+                for rec in records
+            ]
+
+    return _parse_csv_rows(raw_bytes)
 
 
 def _validate_import_rows(
@@ -854,6 +969,34 @@ def _extract_public_workforce_fallback(
     return email, full_name, staff_code, department, job_role, note
 
 
+def _extract_generic_tabular_fallback(
+    raw: dict[str, str],
+    sample_keys: list[str],
+    idx: int,
+) -> tuple[str, str, str, str, str, str] | None:
+    non_empty: list[tuple[str, str]] = []
+    for k in sample_keys[:25]:
+        v = raw.get(k)
+        if v is not None and str(v).strip():
+            non_empty.append((k.strip(), str(v).strip()))
+    if not non_empty:
+        return None
+    text_vals = [v for _, v in non_empty if any(ch.isalpha() for ch in v)]
+    primary_label = (text_vals[0] if text_vals else non_empty[0][1])[:120]
+    dept_cand = text_vals[1] if len(text_vals) > 1 else (non_empty[0][0] or "Operations")
+    department = (dept_cand if len(dept_cand) >= 2 else "Workforce Operations")[:100]
+    job_role = (text_vals[2] if len(text_vals) > 2 else "Imported Workforce Role")[:100]
+    fingerprint = hashlib.sha1(
+        "|".join(f"{k}={v}" for k, v in non_empty[:8]).encode("utf-8")
+    ).hexdigest()[:10]
+    staff_code = f"IMP-{fingerprint[:8].upper()}"
+    email = f"imp.{fingerprint}@staffline.local"
+    full_name = f"{primary_label}"[:150]
+    summary_pairs = ", ".join(f"{k}={v[:32]}" for k, v in non_empty[:3])
+    note = f"Imported from tabular file row {idx} ({summary_pairs})"
+    return email, full_name, staff_code, department, job_role, note
+
+
 def _build_google_form_preview_rows(
     db: Session,
     raw_rows: list[dict[str, str]],
@@ -910,6 +1053,7 @@ def _build_google_form_preview_rows(
     }
     parsed_rows: list[dict[str, Any]] = []
     seen_emails_new: set[str] = set()
+    seen_codes_new: set[str] = set()
     next_seq = len(existing_staff) + 1
 
     for idx, raw in enumerate(raw_rows, start=2):
@@ -931,6 +1075,16 @@ def _build_google_form_preview_rows(
                 department = department or p_dept
                 job_role = job_role or p_role
                 notes = notes or p_note
+            elif std_map.get("work_email") is None:
+                gen = _extract_generic_tabular_fallback(raw, sample_keys, idx)
+                if gen is not None:
+                    g_email, g_name, g_code, g_dept, g_role, g_note = gen
+                    email = email if (email and "@" in email) else g_email
+                    full_name = full_name or g_name
+                    staff_code = staff_code or g_code
+                    department = department or g_dept
+                    job_role = job_role or g_role
+                    notes = notes or g_note
 
         department = department or "Emergency"
         job_role = job_role or "Clinical Staff"
@@ -985,11 +1139,14 @@ def _build_google_form_preview_rows(
                 continue
             seen_emails_new.add(email)
 
-            if not staff_code or staff_code in by_code:
-                while f"STF-GF{next_seq:03d}" in by_code:
+            if not staff_code or staff_code in by_code or staff_code in seen_codes_new:
+                while (
+                    f"STF-GF{next_seq:03d}" in by_code or f"STF-GF{next_seq:03d}" in seen_codes_new
+                ):
                     next_seq += 1
                 staff_code = f"STF-GF{next_seq:03d}"
                 next_seq += 1
+            seen_codes_new.add(staff_code)
 
             assigned = list(dict.fromkeys(required_codes + requested_codes))
             category = "NEW_APPLICANT_ONBOARDING"
@@ -1055,7 +1212,7 @@ def preview_google_form_csv(
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     checksum = hashlib.sha256(raw_bytes).hexdigest()
-    raw_rows = _parse_csv_rows(raw_bytes)
+    raw_rows = _parse_any_tabular_rows(raw_bytes, filename)
     parsed_rows, category_counts, available_codes = _build_google_form_preview_rows(db, raw_rows)
     invalid_count = category_counts["INVALID"]
     valid_count = len(parsed_rows) - invalid_count
@@ -1100,7 +1257,7 @@ def preview_google_form_csv(
         "invalid_rows": job.invalid_rows,
         "category_summary": category_counts,
         "available_credential_codes": available_codes,
-        "rows": parsed_rows,
+        "rows": parsed_rows[:250],
     }
 
 
@@ -1130,7 +1287,7 @@ def apply_google_form_csv(
                 "category_summary": {},
             }
 
-    raw_rows = _parse_csv_rows(raw_bytes)
+    raw_rows = _parse_any_tabular_rows(raw_bytes, filename)
     parsed_rows, category_counts, _ = _build_google_form_preview_rows(db, raw_rows)
     override_map = {int(o["row_number"]): o for o in (overrides or []) if "row_number" in o}
 
@@ -1138,6 +1295,19 @@ def apply_google_form_csv(
         c.code: c
         for c in db.scalars(select(CredentialType).where(CredentialType.is_active.is_(True))).all()
     }
+    existing_cred_pairs: set[tuple[int, int]] = set(
+        db.execute(
+            select(StaffCredential.staff_id, StaffCredential.credential_type_id).where(
+                StaffCredential.verification_status.in_(
+                    [
+                        CredentialStatus.PENDING,
+                        CredentialStatus.UNDER_REVIEW,
+                        CredentialStatus.VERIFIED,
+                    ]
+                )
+            )
+        ).all()
+    )
     now = datetime.now(UTC)
     today = now.date()
     default_pw_hash = hash_password("StafflineImport2026!")
@@ -1146,6 +1316,9 @@ def apply_google_form_csv(
     existing_staff_updated = 0
     credentials_assigned = 0
     skipped_rows = 0
+
+    pending_new_items: list[tuple[StaffProfile, dict[str, Any], list[str]]] = []
+    pending_existing_items: list[tuple[StaffProfile, dict[str, Any], list[str]]] = []
 
     for row in parsed_rows:
         ov = override_map.get(row["row_number"], {})
@@ -1166,17 +1339,17 @@ def apply_google_form_csv(
             skipped_rows += 1
             continue
 
-        staff: StaffProfile | None = None
         if row["existing_staff_id"] is not None:
             staff = db.get(StaffProfile, row["existing_staff_id"])
-            if staff is not None and (
-                staff.department != target_dept or staff.job_role != target_role
-            ):
+            if staff is None:
+                skipped_rows += 1
+                continue
+            if staff.department != target_dept or staff.job_role != target_role:
                 staff.department = target_dept
                 staff.job_role = target_role
-                db.flush()
                 sync_staff_scd2(db, staff, effective_at=now)
                 existing_staff_updated += 1
+            pending_existing_items.append((staff, row, target_creds))
         else:
             staff = StaffProfile(
                 staff_code=row["staff_code"],
@@ -1188,50 +1361,63 @@ def apply_google_form_csv(
                 role=StaffRole.STAFF,
                 password_hash=default_pw_hash,
             )
-            db.add(staff)
-            db.flush()
-            sync_staff_scd2(db, staff, effective_at=now)
-            new_staff_created += 1
+            pending_new_items.append((staff, row, target_creds))
 
-        if staff is None:
-            skipped_rows += 1
-            continue
+    # Batch-flush new staff profiles in chunks of 500 to avoid thousands of SQL round-trips
+    for start in range(0, len(pending_new_items), 500):
+        chunk = pending_new_items[start : start + 500]
+        db.add_all([item[0] for item in chunk])
+        db.flush()
+        new_staff_created += len(chunk)
+        db.add_all(
+            [
+                DimStaffHistory(
+                    staff_id=st.id,
+                    staff_code=st.staff_code,
+                    full_name=st.full_name,
+                    work_email=st.work_email,
+                    department=st.department,
+                    job_role=st.job_role,
+                    employment_status=st.employment_status.value,
+                    role=st.role.value,
+                    record_hash=compute_staff_attribute_hash(st),
+                    effective_from=now,
+                    effective_to=None,
+                    is_current=True,
+                )
+                for st, _, _ in chunk
+            ]
+        )
 
+    new_creds_to_insert: list[StaffCredential] = []
+    for staff, row, target_creds in pending_new_items + pending_existing_items:
         for code in target_creds:
             ct = cred_types.get(code)
             if ct is None:
                 continue
-            already = db.scalar(
-                select(StaffCredential).where(
-                    StaffCredential.staff_id == staff.id,
-                    StaffCredential.credential_type_id == ct.id,
-                    StaffCredential.verification_status.in_(
-                        [
-                            CredentialStatus.PENDING,
-                            CredentialStatus.UNDER_REVIEW,
-                            CredentialStatus.VERIFIED,
-                        ]
-                    ),
-                )
-            )
-            if already is not None:
+            pair = (staff.id, ct.id)
+            if pair in existing_cred_pairs:
                 continue
+            existing_cred_pairs.add(pair)
             exp_date = (
                 today + timedelta(days=ct.validity_period_days)
                 if ct.requires_expiry_date and ct.validity_period_days
                 else None
             )
-            db.add(
+            new_creds_to_insert.append(
                 StaffCredential(
                     staff_id=staff.id,
                     credential_type_id=ct.id,
                     issue_date=today,
                     expiry_date=exp_date,
                     verification_status=CredentialStatus.PENDING,
-                    notes=row["notes"] or "Auto-assigned from Google Form submission",
+                    notes=row["notes"] or "Auto-assigned from tabular submission",
                 )
             )
             credentials_assigned += 1
+
+    if new_creds_to_insert:
+        db.add_all(new_creds_to_insert)
 
     job = DataImportJob(
         import_uid=uuid4().hex,
