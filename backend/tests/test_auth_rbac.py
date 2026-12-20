@@ -164,3 +164,45 @@ def test_admin_only_configuration(client: TestClient, actors):
     )
     assert patched.status_code == 200
     assert patched.json()["is_active"] is False
+
+    # Admin can manually update staff details and RBAC role; non-admin is denied
+    ed1 = actors["staff_ed1"]
+    assert (
+        client.patch(
+            f"/api/staff/{ed1.id}",
+            headers=auth_headers(mgr_ed),
+            json={"role": "MANAGER"},
+        ).status_code
+        == 403
+    )
+    updated_staff = client.patch(
+        f"/api/staff/{ed1.id}",
+        headers=auth_headers(admin),
+        json={
+            "full_name": "Updated Nurse Name",
+            "department": "ICU",
+            "job_role": "Charge Nurse",
+            "role": "MANAGER",
+        },
+    )
+    assert updated_staff.status_code == 200
+    assert updated_staff.json()["full_name"] == "Updated Nurse Name"
+    assert updated_staff.json()["department"] == "ICU"
+    assert updated_staff.json()["role"] == "MANAGER"
+
+    from app.services.data_engineering import MAX_IMPORT_ROWS
+
+    assert MAX_IMPORT_ROWS == 5_000
+    # Verify bounded CSV parser rejects > MAX_IMPORT_ROWS without unbounded load
+    over_limit_csv = (
+        "staff_code,full_name,work_email,department,job_role\n"
+        + "\n".join(f"S{i},User {i},u{i}@staffline.local,Emergency,RN" for i in range(5_001))
+    ).encode()
+    over_res = client.post(
+        "/api/data-engineering/imports/preview",
+        headers=auth_headers(admin),
+        data={"dataset_type": "STAFF_PROFILES"},
+        files={"file": ("too_many.csv", over_limit_csv, "text/csv")},
+    )
+    assert over_res.status_code == 400
+    assert "5000" in over_res.json()["detail"]

@@ -85,8 +85,8 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 - `GET /api/analytics/overview`: Department-scoped live operational counts and historical ETL analytical metrics with date-range filtering, missing-data (`null`) vs zero distinction, data freshness, and metric definitions (`Manager` scoped to own department; `Admin` all/filtered; `Staff` `403`).
 - `GET /api/analytics/history/staff`: SCD Type 2 `dim_staff_history` records with optional `as_of` point-in-time reconstruction (`Manager` scoped to own department; `Admin` all/filtered).
 - `GET /api/analytics/export`: Permission-checked CSV export of daily department analytics with formula-injection neutralization (`Manager` scoped to own department; `Admin` all/filtered).
-- `POST /api/data-engineering/forms/preview`, `POST /api/data-engineering/forms/apply`: Admin-only flexible CSV ingestion that auto-categorizes new applicants vs existing staff, auto-assigns missing required credentials, and supports manual row overrides before applying.
-- `PATCH /api/staff/{staff_id}`: Admin-only staff attribute update (`department`, `job_role`, `employment_status`, `role`) with automatic SCD Type 2 dimension transition.
+- `POST /api/data-engineering/forms/preview`, `POST /api/data-engineering/forms/apply`: Admin-only flexible CSV ingestion (stream-bounded to `10 MB` and `5,000` rows per import) that auto-categorizes new applicants vs existing staff, auto-assigns missing required credentials, and supports manual row overrides before applying.
+- `PATCH /api/staff/{staff_id}`: Admin-only staff attribute update (`full_name`, `department`, `job_role`, `employment_status`, `role`) with automatic SCD Type 2 dimension transition and `STAFF_UPDATED` audit logging.
 
 ## Workforce Risk Radar & What-If Simulator
 

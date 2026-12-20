@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { AppShell } from "../../components/AppShell";
 import { useAuth } from "../../components/AuthProvider";
 import { ApiError, api } from "../../lib/api";
@@ -695,7 +696,7 @@ export default function AnalyticsPage() {
                 <div className="mt-4 flex flex-wrap items-end gap-4">
                   <div>
                     <label htmlFor="gform-file" className="block text-xs font-medium text-slate-700">
-                      CSV Data File (Any Format)
+                      CSV Data File (Any Format · Up to 5,000 rows, 10 MB max per import)
                     </label>
                     <input
                       id="gform-file"
@@ -727,6 +728,12 @@ export default function AnalyticsPage() {
                       Apply Categorized Assignments
                     </button>
                   )}
+                  <Link
+                    href="/staff"
+                    className="rounded border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                  >
+                    Add / Edit Staff Manually
+                  </Link>
                 </div>
 
                 {gformApplyRes && (
@@ -768,7 +775,7 @@ export default function AnalyticsPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {gformRows.map((row, idx) => (
+                          {gformRows.slice(0, 200).map((row, idx) => (
                             <tr key={row.row_number} className="border-b border-slate-100">
                               <td className="py-2 pr-2 font-mono">{row.row_number}</td>
                               <td className="py-2 pr-2">
@@ -842,6 +849,12 @@ export default function AnalyticsPage() {
                           ))}
                         </tbody>
                       </table>
+                      {gformRows.length > 200 && (
+                        <p className="mt-2 text-xs text-slate-500">
+                          Showing first 200 of {gformRows.length} rows in preview table; all valid
+                          rows will be processed on apply.
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}

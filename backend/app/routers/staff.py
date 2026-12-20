@@ -126,6 +126,9 @@ def update_staff_profile(
             status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found."
         )
     changes: dict[str, str] = {}
+    if payload.full_name is not None and payload.full_name.strip() != target.full_name:
+        target.full_name = payload.full_name.strip()
+        changes["full_name"] = target.full_name
     if payload.department is not None and payload.department.strip() != target.department:
         target.department = payload.department.strip()
         changes["department"] = target.department

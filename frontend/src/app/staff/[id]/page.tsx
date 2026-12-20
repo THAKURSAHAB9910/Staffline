@@ -9,8 +9,10 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { ApiError, api } from "@/lib/api";
 import type {
   CredentialType,
+  EmploymentStatus,
   StaffCredential,
   StaffReadiness,
+  StaffRole,
   StaffSummary,
 } from "@/lib/types";
 
@@ -39,6 +41,23 @@ export default function StaffProfilePage() {
   const [rejectReasonById, setRejectReasonById] = useState<Record<number, string>>({});
   const [rejectingId, setRejectingId] = useState<number | null>(null);
 
+  // Admin edit profile & role state
+  const [showEditProfile, setShowEditProfile] = useState(false);
+  const [editForm, setEditForm] = useState<{
+    full_name: string;
+    department: string;
+    job_role: string;
+    role: StaffRole;
+    employment_status: EmploymentStatus;
+  }>({
+    full_name: "",
+    department: "",
+    job_role: "",
+    role: "STAFF",
+    employment_status: "ACTIVE",
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+
   const loadAll = useCallback(async () => {
     if (!Number.isFinite(staffId)) return;
     setLoading(true);
@@ -51,6 +70,13 @@ export default function StaffProfilePage() {
         api.listCatalogue(false),
       ]);
       setProfile(p);
+      setEditForm({
+        full_name: p.full_name,
+        department: p.department,
+        job_role: p.job_role,
+        role: p.role,
+        employment_status: p.employment_status,
+      });
       setReadiness(r);
       setCredentials(creds);
       setCatalogue(cat);
@@ -69,6 +95,24 @@ export default function StaffProfilePage() {
       loadAll();
     }
   }, [user, loadAll]);
+
+  async function handleUpdateStaffProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!profile) return;
+    setError(null);
+    setActionMsg(null);
+    setSavingProfile(true);
+    try {
+      await api.updateStaff(profile.id, editForm);
+      setShowEditProfile(false);
+      setActionMsg("Staff details and role updated.");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Unable to update staff details.");
+    } finally {
+      setSavingProfile(false);
+    }
+  }
 
   const isOwner = user?.id === staffId;
   const canReview =
@@ -183,8 +227,123 @@ export default function StaffProfilePage() {
                   <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600">
                     {profile.role}
                   </span>
+                  {user?.role === "ADMIN" && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEditProfile((prev) => !prev)}
+                      className="rounded border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                    >
+                      {showEditProfile ? "Cancel Edit" : "Edit Details & Role"}
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {user?.role === "ADMIN" && showEditProfile && (
+                <form
+                  onSubmit={handleUpdateStaffProfile}
+                  className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200 pt-4 sm:grid-cols-2 lg:grid-cols-5"
+                >
+                  <div>
+                    <label
+                      htmlFor="edit-full-name"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Full Name
+                    </label>
+                    <input
+                      id="edit-full-name"
+                      type="text"
+                      required
+                      value={editForm.full_name}
+                      onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })}
+                      className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-department"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Department
+                    </label>
+                    <input
+                      id="edit-department"
+                      type="text"
+                      required
+                      value={editForm.department}
+                      onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}
+                      className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-job-role"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Job Role
+                    </label>
+                    <input
+                      id="edit-job-role"
+                      type="text"
+                      required
+                      value={editForm.job_role}
+                      onChange={(e) => setEditForm({ ...editForm, job_role: e.target.value })}
+                      className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="edit-rbac-role" className="block text-xs font-medium text-slate-700">
+                      RBAC Role
+                    </label>
+                    <select
+                      id="edit-rbac-role"
+                      value={editForm.role}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, role: e.target.value as StaffRole })
+                      }
+                      className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
+                    >
+                      <option value="STAFF">STAFF</option>
+                      <option value="MANAGER">MANAGER</option>
+                      <option value="ADMIN">ADMIN</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-emp-status"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Employment Status
+                    </label>
+                    <select
+                      id="edit-emp-status"
+                      value={editForm.employment_status}
+                      onChange={(e) =>
+                        setEditForm({
+                          ...editForm,
+                          employment_status: e.target.value as EmploymentStatus,
+                        })
+                      }
+                      className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm"
+                    >
+                      <option value="ACTIVE">ACTIVE</option>
+                      <option value="ON_LEAVE">ON_LEAVE</option>
+                      <option value="SUSPENDED">SUSPENDED</option>
+                      <option value="TERMINATED">TERMINATED</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-5 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingProfile}
+                      className="rounded bg-teal-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                    >
+                      {savingProfile ? "Saving..." : "Save Staff Changes"}
+                    </button>
+                  </div>
+                </form>
+              )}
             </section>
 
             {error && (

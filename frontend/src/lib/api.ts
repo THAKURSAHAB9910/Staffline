@@ -13,6 +13,7 @@ import type {
   DataImportJob,
   DepartmentReadinessScore,
   DimStaffHistoryRow,
+  EmploymentStatus,
   EtlRun,
   GoogleFormApplyResult,
   GoogleFormPreview,
@@ -130,6 +131,21 @@ export const api = {
   }): Promise<StaffSummary> {
     return request<StaffSummary>("/api/staff", {
       method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  updateStaff(
+    staffId: number,
+    payload: {
+      full_name?: string;
+      department?: string;
+      job_role?: string;
+      role?: StaffRole;
+      employment_status?: EmploymentStatus;
+    }
+  ): Promise<StaffSummary> {
+    return request<StaffSummary>(`/api/staff/${staffId}`, {
+      method: "PATCH",
       body: JSON.stringify(payload),
     });
   },

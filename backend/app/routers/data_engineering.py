@@ -28,6 +28,24 @@ from app.services.data_engineering import (
 router = APIRouter(prefix="/api/data-engineering", tags=["Data Engineering"])
 
 MAX_CSV_BYTES = 10 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+
+
+async def _read_bounded_csv_bytes(file: UploadFile) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_CSV_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="CSV file exceeds 10 MB limit.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _job_to_out(job: DataImportJob) -> DataImportJobOut:
@@ -76,12 +94,7 @@ async def preview_import(
     current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> DataImportJobOut:
-    raw_bytes = await file.read()
-    if len(raw_bytes) > MAX_CSV_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="CSV file exceeds 2 MB limit.",
-        )
+    raw_bytes = await _read_bounded_csv_bytes(file)
     job, _ = preview_csv_import(
         db,
         actor=current_user,
@@ -102,12 +115,7 @@ async def apply_import(
     current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> DataImportJobOut:
-    raw_bytes = await file.read()
-    if len(raw_bytes) > MAX_CSV_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="CSV file exceeds 2 MB limit.",
-        )
+    raw_bytes = await _read_bounded_csv_bytes(file)
     job, _ = apply_csv_import(
         db,
         actor=current_user,
@@ -153,12 +161,7 @@ async def preview_google_form_import(
     current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> GoogleFormPreviewOut:
-    raw_bytes = await file.read()
-    if len(raw_bytes) > MAX_CSV_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="CSV file exceeds 2 MB limit.",
-        )
+    raw_bytes = await _read_bounded_csv_bytes(file)
     res = preview_google_form_csv(
         db,
         actor=current_user,
@@ -177,12 +180,7 @@ async def apply_google_form_import(
     current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
 ) -> GoogleFormApplyOut:
-    raw_bytes = await file.read()
-    if len(raw_bytes) > MAX_CSV_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="CSV file exceeds 2 MB limit.",
-        )
+    raw_bytes = await _read_bounded_csv_bytes(file)
     parsed_overrides: list[dict] | None = None
     if overrides_json:
         try:

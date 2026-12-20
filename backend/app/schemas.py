@@ -642,6 +642,7 @@ class AssistantConfirmResponse(BaseModel):
 
 
 class StaffUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
     department: str | None = Field(default=None, min_length=2, max_length=100)
     job_role: str | None = Field(default=None, min_length=2, max_length=100)
     employment_status: EmploymentStatus | None = None
