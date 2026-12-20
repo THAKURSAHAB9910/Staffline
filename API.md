@@ -51,3 +51,19 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 - `POST /api/policies/versions/{version_id}/reprocess` — Re-runs extraction, chunking, and embedding (`ADMIN` only).
 - `GET /api/policies/versions/{version_id}/document` — Downloads the private policy source file for authorized users.
 - `POST /api/policies/query` — Runs permission-filtered retrieval over `ACTIVE` + `READY` policies and returns a grounded answer (`generation_mode: deterministic_grounded`) with page/section citations or `INSUFFICIENT_EVIDENCE`.
+
+## Workforce Scheduling & Shift Changes
+
+- `GET /api/schedules/shifts`, `POST /api/schedules/shifts`, `GET /api/schedules/shifts/{id}`, `PATCH /api/schedules/shifts/{id}`, `POST /api/schedules/shifts/{id}/cancel`
+- `GET /api/schedules/shift-changes`, `POST /api/schedules/shift-changes`, `POST /api/schedules/shift-changes/{id}/decision`, `POST /api/schedules/shift-changes/{id}/cancel`
+
+## Leave Management
+
+- `GET /api/leave/types`, `POST /api/leave/types`, `POST /api/leave/entitlements`, `GET /api/leave/balances/{staff_id}`
+- `GET /api/leave/requests`, `POST /api/leave/requests`, `POST /api/leave/requests/{id}/document`, `GET /api/leave/requests/{id}/document`, `POST /api/leave/requests/{id}/decision`, `POST /api/leave/requests/{id}/cancel`
+
+## Timesheets, Notifications & Dashboards
+
+- `GET /api/timesheets`, `POST /api/timesheets`, `POST /api/timesheets/{id}/resubmit`, `POST /api/timesheets/{id}/decision`
+- `GET /api/notifications`, `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`
+- `GET /api/dashboard/staff`, `GET /api/dashboard/manager`

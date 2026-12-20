@@ -25,11 +25,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const navItems = [
-    { href: "/staff", label: "Staff Directory" },
+    { href: "/dashboard", label: "Dashboard" },
+    { href: "/schedule", label: "Schedule" },
+    { href: "/leave", label: "Leave" },
+    { href: "/timesheets", label: "Timesheets" },
+    ...(user.role !== "STAFF" ? [{ href: "/approvals", label: "Approvals" }] : []),
+    { href: "/staff", label: "Directory" },
     { href: `/staff/${user.id}`, label: "My Profile" },
     ...(user.role !== "STAFF" ? [{ href: "/reviews", label: "Review Queue" }] : []),
-    { href: "/catalogue", label: "Credential Catalogue" },
+    { href: "/catalogue", label: "Catalogue" },
     { href: "/policies", label: "Policies" },
+    { href: "/notifications", label: "Notifications" },
     ...(user.role !== "STAFF" ? [{ href: "/audit", label: "Audit Trail" }] : []),
   ];
 

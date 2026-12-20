@@ -11,12 +11,16 @@ from app.models import (
     CredentialStatus,
     CredentialType,
     EmploymentStatus,
+    LeaveEntitlement,
+    LeaveType,
     PolicyDocument,
     PolicyProcessingStatus,
     PolicySourceType,
     PolicyVersion,
     PolicyVersionStatus,
     PolicyVisibilityScope,
+    Shift,
+    ShiftStatus,
     StaffCredential,
     StaffProfile,
     StaffRole,
@@ -333,6 +337,110 @@ def seed_database(db: Session) -> None:
         db.add(pver)
         db.flush()
         _process_version_pipeline(db, pver)
+
+    # Seed leave types, sample entitlement, and upcoming synthetic shifts
+    annual_leave = LeaveType(
+        code="ANNUAL",
+        name="Annual Paid Leave",
+        description="Planned vacation or personal time off.",
+        requires_document=False,
+        is_active=True,
+    )
+    sick_leave = LeaveType(
+        code="SICK",
+        name="Medical / Sick Leave",
+        description="Illness or medical appointment leave.",
+        requires_document=True,
+        is_active=True,
+    )
+    db.add_all([annual_leave, sick_leave])
+    db.flush()
+
+    db.add(
+        LeaveEntitlement(
+            staff_id=nurse_ed1.id,
+            leave_type_id=annual_leave.id,
+            year=today.year,
+            total_days=15,
+        )
+    )
+
+    shift_day_1 = today + timedelta(days=2)
+    shift_day_2 = today + timedelta(days=3)
+    past_shift_day = today - timedelta(days=1)
+    db.add_all(
+        [
+            Shift(
+                staff_id=nurse_ed1.id,
+                department="Emergency",
+                role_title="Registered Nurse",
+                shift_date=past_shift_day,
+                start_at=datetime(
+                    past_shift_day.year,
+                    past_shift_day.month,
+                    past_shift_day.day,
+                    7,
+                    0,
+                    tzinfo=UTC,
+                ),
+                end_at=datetime(
+                    past_shift_day.year,
+                    past_shift_day.month,
+                    past_shift_day.day,
+                    15,
+                    30,
+                    tzinfo=UTC,
+                ),
+                break_minutes=30,
+                status=ShiftStatus.SCHEDULED,
+                notes="Synthetic prior shift for timesheet demonstration.",
+                created_by_id=ed_manager.id,
+            ),
+            Shift(
+                staff_id=nurse_ed1.id,
+                department="Emergency",
+                role_title="Registered Nurse",
+                shift_date=shift_day_1,
+                start_at=datetime(
+                    shift_day_1.year, shift_day_1.month, shift_day_1.day, 7, 0, tzinfo=UTC
+                ),
+                end_at=datetime(
+                    shift_day_1.year,
+                    shift_day_1.month,
+                    shift_day_1.day,
+                    19,
+                    30,
+                    tzinfo=UTC,
+                ),
+                break_minutes=30,
+                status=ShiftStatus.SCHEDULED,
+                notes="Synthetic day shift (Demo).",
+                created_by_id=ed_manager.id,
+            ),
+            Shift(
+                staff_id=nurse_ed2.id,
+                department="Emergency",
+                role_title="Triage Nurse",
+                shift_date=shift_day_2,
+                start_at=datetime(
+                    shift_day_2.year, shift_day_2.month, shift_day_2.day, 19, 0, tzinfo=UTC
+                ),
+                end_at=datetime(
+                    (shift_day_2 + timedelta(days=1)).year,
+                    (shift_day_2 + timedelta(days=1)).month,
+                    (shift_day_2 + timedelta(days=1)).day,
+                    7,
+                    30,
+                    tzinfo=UTC,
+                ),
+                break_minutes=30,
+                status=ShiftStatus.SCHEDULED,
+                notes="Synthetic overnight triage shift (Demo).",
+                created_by_id=ed_manager.id,
+            ),
+        ]
+    )
+    db.flush()
 
     record_audit_event(
         db,

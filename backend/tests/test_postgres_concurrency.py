@@ -91,3 +91,52 @@ def test_postgres_concurrent_manager_reviews_serialized(client: TestClient, db, 
         )
     ).all()
     assert len(decision_logs) == 1
+
+
+@pytest.mark.skipif(not IS_POSTGRES, reason="Requires PostgreSQL TEST_DATABASE_URL")
+def test_postgres_concurrent_shift_change_approvals_serialized(client: TestClient, actors):
+    from datetime import UTC, datetime
+
+    mgr_ed = actors["mgr_ed"]
+    ed1 = actors["staff_ed1"]
+    ed2 = actors["staff_ed2"]
+    day = date.today() + timedelta(days=6)
+    start = datetime(day.year, day.month, day.day, 8, 0, tzinfo=UTC)
+    end = start + timedelta(hours=8)
+
+    shift = client.post(
+        "/api/schedules/shifts",
+        headers=auth_headers(mgr_ed),
+        json={
+            "staff_id": ed1.id,
+            "department": "Emergency",
+            "role_title": "RN",
+            "start_at": start.isoformat(),
+            "end_at": end.isoformat(),
+        },
+    ).json()
+
+    sc = client.post(
+        "/api/schedules/shift-changes",
+        headers=auth_headers(ed1),
+        json={
+            "shift_id": shift["id"],
+            "proposed_replacement_id": ed2.id,
+            "reason": "Concurrency test shift change.",
+        },
+    ).json()
+
+    def _decide(decision: str) -> int:
+        body = {"decision": decision}
+        if decision == "REJECTED":
+            body["review_reason"] = "Concurrent reject."
+        return client.post(
+            f"/api/schedules/shift-changes/{sc['id']}/decision",
+            headers=auth_headers(mgr_ed),
+            json=body,
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = sorted(list(pool.map(_decide, ["APPROVED", "REJECTED"])))
+
+    assert results == [200, 409]

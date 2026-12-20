@@ -171,3 +171,157 @@ export interface PolicyQueryResponse {
   citations: PolicyCitation[];
   injection_filtered_count: number;
 }
+
+export type ShiftStatus = "SCHEDULED" | "COMPLETED" | "CANCELLED";
+export type RequestDecisionStatus = "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+export type TimesheetStatus = "SUBMITTED" | "APPROVED" | "REJECTED";
+
+export interface Shift {
+  id: number;
+  staff_id: number;
+  staff_code: string;
+  staff_name: string;
+  department: string;
+  role_title: string;
+  shift_date: string;
+  start_at: string;
+  end_at: string;
+  break_minutes: number;
+  scheduled_minutes: number;
+  status: ShiftStatus;
+  credential_readiness: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShiftChangeRequest {
+  id: number;
+  shift_id: number;
+  shift_date: string;
+  shift_start_at: string;
+  shift_end_at: string;
+  department: string;
+  requester_id: number;
+  requester_name: string;
+  proposed_replacement_id: number | null;
+  proposed_replacement_name: string | null;
+  reason: string;
+  status: RequestDecisionStatus;
+  reviewed_by_id: number | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LeaveType {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  requires_document: boolean;
+  is_active: boolean;
+}
+
+export interface LeaveBalance {
+  leave_type_id: number;
+  leave_type_code: string;
+  leave_type_name: string;
+  year: number;
+  configured: boolean;
+  total_days: number | null;
+  used_days: number;
+  pending_days: number;
+  remaining_days: number | null;
+}
+
+export interface LeaveRequest {
+  id: number;
+  staff_id: number;
+  staff_code: string;
+  staff_name: string;
+  department: string;
+  leave_type_id: number;
+  leave_type_code: string;
+  leave_type_name: string;
+  start_date: string;
+  end_date: string;
+  days_requested: number;
+  reason: string;
+  status: RequestDecisionStatus;
+  has_supporting_document: boolean;
+  supporting_doc_original_name: string | null;
+  reviewed_by_id: number | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Timesheet {
+  id: number;
+  shift_id: number;
+  staff_id: number;
+  staff_code: string;
+  staff_name: string;
+  department: string;
+  shift_date: string;
+  scheduled_start_at: string;
+  scheduled_end_at: string;
+  scheduled_minutes: number;
+  actual_start_at: string;
+  actual_end_at: string;
+  break_minutes: number;
+  recorded_minutes: number;
+  variance_minutes: number;
+  notes: string | null;
+  status: TimesheetStatus;
+  revision_count: number;
+  reviewed_by_id: number | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationItem {
+  id: number;
+  recipient_id: number;
+  event_type: string;
+  title: string;
+  message: string;
+  entity_type: string;
+  entity_id: string;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface StaffDashboard {
+  upcoming_shifts: Shift[];
+  pending_shift_changes_count: number;
+  pending_leave_count: number;
+  approved_leave_upcoming_count: number;
+  submitted_timesheets_count: number;
+  rejected_timesheets_count: number;
+  unread_notifications_count: number;
+  credential_readiness_status: string;
+}
+
+export interface ManagerDashboard {
+  department: string;
+  active_staff_count: number;
+  upcoming_shifts_count: number;
+  pending_shift_changes_count: number;
+  pending_leave_requests_count: number;
+  submitted_timesheets_count: number;
+  pending_credentials_count: number;
+  upcoming_leave_overlaps_count: number;
+  unread_notifications_count: number;
+  historical_approved_leaves_count: number;
+  historical_approved_timesheets_count: number;
+}

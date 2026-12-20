@@ -382,3 +382,274 @@ class PolicyChunk(Base):
     )
 
     version: Mapped[PolicyVersion] = relationship("PolicyVersion", back_populates="chunks")
+
+
+class ShiftStatus(enum.StrEnum):
+    SCHEDULED = "SCHEDULED"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+
+
+class RequestDecisionStatus(enum.StrEnum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+
+
+class TimesheetStatus(enum.StrEnum):
+    SUBMITTED = "SUBMITTED"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class Shift(Base):
+    __tablename__ = "shifts"
+    __table_args__ = (
+        CheckConstraint("end_at > start_at", name="ck_shift_end_after_start"),
+        CheckConstraint("break_minutes >= 0", name="ck_shift_break_nonneg"),
+        Index("ix_shifts_staff_window", "staff_id", "start_at", "end_at"),
+        Index("ix_shifts_dept_date", "department", "shift_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    staff_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    department: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    role_title: Mapped[str] = mapped_column(String(100), nullable=False)
+    shift_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    break_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[ShiftStatus] = mapped_column(
+        Enum(ShiftStatus, native_enum=False, length=32),
+        nullable=False,
+        default=ShiftStatus.SCHEDULED,
+        index=True,
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    staff: Mapped[StaffProfile] = relationship("StaffProfile", foreign_keys=[staff_id])
+
+
+class ShiftChangeRequest(Base):
+    __tablename__ = "shift_change_requests"
+    __table_args__ = (
+        Index(
+            "uq_pending_shift_change",
+            "shift_id",
+            unique=True,
+            sqlite_where=text("status = 'PENDING'"),
+            postgresql_where=text("status = 'PENDING'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    shift_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("shifts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    requester_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    proposed_replacement_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[RequestDecisionStatus] = mapped_column(
+        Enum(RequestDecisionStatus, native_enum=False, length=32),
+        nullable=False,
+        default=RequestDecisionStatus.PENDING,
+        index=True,
+    )
+    reviewed_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    shift: Mapped[Shift] = relationship("Shift", foreign_keys=[shift_id])
+    requester: Mapped[StaffProfile] = relationship("StaffProfile", foreign_keys=[requester_id])
+    proposed_replacement: Mapped[StaffProfile | None] = relationship(
+        "StaffProfile", foreign_keys=[proposed_replacement_id]
+    )
+    reviewed_by: Mapped[StaffProfile | None] = relationship(
+        "StaffProfile", foreign_keys=[reviewed_by_id]
+    )
+
+
+class LeaveType(Base):
+    __tablename__ = "leave_types"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    requires_document: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class LeaveEntitlement(Base):
+    __tablename__ = "leave_entitlements"
+    __table_args__ = (
+        CheckConstraint("total_days >= 0", name="ck_leave_entitlement_days_nonneg"),
+        UniqueConstraint(
+            "staff_id", "leave_type_id", "year", name="uq_leave_entitlement_staff_type_year"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    staff_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    leave_type_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("leave_types.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    total_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    staff: Mapped[StaffProfile] = relationship("StaffProfile", foreign_keys=[staff_id])
+    leave_type: Mapped[LeaveType] = relationship("LeaveType", foreign_keys=[leave_type_id])
+
+
+class LeaveRequest(Base):
+    __tablename__ = "leave_requests"
+    __table_args__ = (
+        CheckConstraint("end_date >= start_date", name="ck_leave_request_end_after_start"),
+        Index("ix_leave_requests_staff_dates", "staff_id", "start_date", "end_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    staff_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    leave_type_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("leave_types.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    start_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[RequestDecisionStatus] = mapped_column(
+        Enum(RequestDecisionStatus, native_enum=False, length=32),
+        nullable=False,
+        default=RequestDecisionStatus.PENDING,
+        index=True,
+    )
+    reviewed_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    supporting_doc_original_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    supporting_doc_storage_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    supporting_doc_content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    supporting_doc_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    supporting_doc_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    staff: Mapped[StaffProfile] = relationship("StaffProfile", foreign_keys=[staff_id])
+    leave_type: Mapped[LeaveType] = relationship("LeaveType", foreign_keys=[leave_type_id])
+    reviewed_by: Mapped[StaffProfile | None] = relationship(
+        "StaffProfile", foreign_keys=[reviewed_by_id]
+    )
+
+
+class Timesheet(Base):
+    __tablename__ = "timesheets"
+    __table_args__ = (
+        CheckConstraint("actual_end_at > actual_start_at", name="ck_timesheet_end_after_start"),
+        CheckConstraint("break_minutes >= 0", name="ck_timesheet_break_nonneg"),
+        UniqueConstraint("shift_id", name="uq_timesheet_shift"),
+        Index("ix_timesheets_staff_window", "staff_id", "actual_start_at", "actual_end_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    shift_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("shifts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    staff_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    actual_start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    actual_end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    break_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[TimesheetStatus] = mapped_column(
+        Enum(TimesheetStatus, native_enum=False, length=32),
+        nullable=False,
+        default=TimesheetStatus.SUBMITTED,
+        index=True,
+    )
+    revision_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    reviewed_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    shift: Mapped[Shift] = relationship("Shift", foreign_keys=[shift_id])
+    staff: Mapped[StaffProfile] = relationship("StaffProfile", foreign_keys=[staff_id])
+    reviewed_by: Mapped[StaffProfile | None] = relationship(
+        "StaffProfile", foreign_keys=[reviewed_by_id]
+    )
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("ix_notifications_recipient_unread", "recipient_id", "is_read", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recipient_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    dedupe_key: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )

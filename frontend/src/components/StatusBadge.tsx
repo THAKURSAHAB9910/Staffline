@@ -13,12 +13,27 @@ const STYLES: Record<string, string> = {
   MISSING: "bg-slate-100 text-slate-700 border-slate-300",
   SUSPENDED: "bg-rose-50 text-rose-800 border-rose-200",
   TERMINATED: "bg-slate-200 text-slate-700 border-slate-300",
+  SCHEDULED: "bg-sky-50 text-sky-800 border-sky-200",
+  COMPLETED: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  CANCELLED: "bg-slate-100 text-slate-600 border-slate-300",
+  APPROVED: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  SUBMITTED: "bg-amber-50 text-amber-800 border-amber-200",
 };
 
 export function StatusBadge({
   status,
 }: {
-  status: CredentialStatus | ReadinessState | EmploymentStatus | "READY" | "ACTION_REQUIRED";
+  status:
+    | CredentialStatus
+    | ReadinessState
+    | EmploymentStatus
+    | "READY"
+    | "ACTION_REQUIRED"
+    | "SCHEDULED"
+    | "COMPLETED"
+    | "CANCELLED"
+    | "APPROVED"
+    | "SUBMITTED";
 }) {
   const cls = STYLES[status] || "bg-slate-100 text-slate-700 border-slate-200";
   return (

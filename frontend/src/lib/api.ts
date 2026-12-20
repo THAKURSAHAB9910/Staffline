@@ -2,15 +2,27 @@ import type {
   AuditLog,
   CredentialStatus,
   CredentialType,
+  LeaveBalance,
+  LeaveRequest,
+  LeaveType,
+  ManagerDashboard,
+  NotificationItem,
   PolicyDocument,
   PolicyQueryResponse,
   PolicySourceType,
   PolicyVersion,
   PolicyVisibilityScope,
+  RequestDecisionStatus,
+  Shift,
+  ShiftChangeRequest,
+  ShiftStatus,
   StaffCredential,
+  StaffDashboard,
   StaffReadiness,
   StaffRole,
   StaffSummary,
+  Timesheet,
+  TimesheetStatus,
   TokenResponse,
 } from "./types";
 
@@ -276,5 +288,171 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ query, top_k }),
     });
+  },
+  listShifts(params?: { status?: ShiftStatus; staff_id?: number }): Promise<Shift[]> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.staff_id !== undefined) qs.set("staff_id", String(params.staff_id));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<Shift[]>(`/api/schedules/shifts${suffix}`);
+  },
+  getShift(shiftId: number): Promise<Shift> {
+    return request<Shift>(`/api/schedules/shifts/${shiftId}`);
+  },
+  createShift(payload: {
+    staff_id: number;
+    department: string;
+    role_title: string;
+    start_at: string;
+    end_at: string;
+    break_minutes: number;
+    notes: string | null;
+  }): Promise<Shift> {
+    return request<Shift>("/api/schedules/shifts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  cancelShift(shiftId: number): Promise<Shift> {
+    return request<Shift>(`/api/schedules/shifts/${shiftId}/cancel`, { method: "POST" });
+  },
+  listShiftChanges(status?: RequestDecisionStatus): Promise<ShiftChangeRequest[]> {
+    return request<ShiftChangeRequest[]>(
+      `/api/schedules/shift-changes${status ? `?status=${status}` : ""}`
+    );
+  },
+  createShiftChange(payload: {
+    shift_id: number;
+    proposed_replacement_id: number | null;
+    reason: string;
+  }): Promise<ShiftChangeRequest> {
+    return request<ShiftChangeRequest>("/api/schedules/shift-changes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  decideShiftChange(
+    requestId: number,
+    payload: { decision: "APPROVED" | "REJECTED"; review_reason?: string }
+  ): Promise<ShiftChangeRequest> {
+    return request<ShiftChangeRequest>(`/api/schedules/shift-changes/${requestId}/decision`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  listLeaveTypes(): Promise<LeaveType[]> {
+    return request<LeaveType[]>("/api/leave/types");
+  },
+  getLeaveBalances(staffId: number, year = 2026): Promise<LeaveBalance[]> {
+    return request<LeaveBalance[]>(`/api/leave/balances/${staffId}?year=${year}`);
+  },
+  listLeaveRequests(status?: RequestDecisionStatus): Promise<LeaveRequest[]> {
+    return request<LeaveRequest[]>(
+      `/api/leave/requests${status ? `?status=${status}` : ""}`
+    );
+  },
+  submitLeaveRequest(payload: {
+    leave_type_id: number;
+    start_date: string;
+    end_date: string;
+    reason: string;
+  }): Promise<LeaveRequest> {
+    return request<LeaveRequest>("/api/leave/requests", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  uploadLeaveDocument(requestId: number, file: File): Promise<LeaveRequest> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<LeaveRequest>(`/api/leave/requests/${requestId}/document`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  async downloadLeaveDocument(requestId: number, fallbackName: string): Promise<void> {
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/api/leave/requests/${requestId}/document`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Unable to download supporting document (${res.status}).`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fallbackName || `leave-${requestId}-document`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+  decideLeaveRequest(
+    requestId: number,
+    payload: { decision: "APPROVED" | "REJECTED"; review_reason?: string }
+  ): Promise<LeaveRequest> {
+    return request<LeaveRequest>(`/api/leave/requests/${requestId}/decision`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  cancelLeaveRequest(requestId: number): Promise<LeaveRequest> {
+    return request<LeaveRequest>(`/api/leave/requests/${requestId}/cancel`, { method: "POST" });
+  },
+  listTimesheets(status?: TimesheetStatus): Promise<Timesheet[]> {
+    return request<Timesheet[]>(`/api/timesheets${status ? `?status=${status}` : ""}`);
+  },
+  submitTimesheet(payload: {
+    shift_id: number;
+    actual_start_at: string;
+    actual_end_at: string;
+    break_minutes: number;
+    notes: string | null;
+  }): Promise<Timesheet> {
+    return request<Timesheet>("/api/timesheets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  resubmitTimesheet(
+    timesheetId: number,
+    payload: {
+      actual_start_at: string;
+      actual_end_at: string;
+      break_minutes: number;
+      notes: string | null;
+    }
+  ): Promise<Timesheet> {
+    return request<Timesheet>(`/api/timesheets/${timesheetId}/resubmit`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  decideTimesheet(
+    timesheetId: number,
+    payload: { decision: "APPROVED" | "REJECTED"; review_reason?: string }
+  ): Promise<Timesheet> {
+    return request<Timesheet>(`/api/timesheets/${timesheetId}/decision`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  listNotifications(unreadOnly = false): Promise<NotificationItem[]> {
+    return request<NotificationItem[]>(
+      `/api/notifications${unreadOnly ? "?unread_only=true" : ""}`
+    );
+  },
+  markNotificationRead(id: number): Promise<NotificationItem> {
+    return request<NotificationItem>(`/api/notifications/${id}/read`, { method: "POST" });
+  },
+  markAllNotificationsRead(): Promise<{ marked_read: number }> {
+    return request<{ marked_read: number }>("/api/notifications/read-all", { method: "POST" });
+  },
+  getStaffDashboard(): Promise<StaffDashboard> {
+    return request<StaffDashboard>("/api/dashboard/staff");
+  },
+  getManagerDashboard(): Promise<ManagerDashboard> {
+    return request<ManagerDashboard>("/api/dashboard/manager");
   },
 };

@@ -10,7 +10,10 @@ from app.models import (
     PolicySourceType,
     PolicyVersionStatus,
     PolicyVisibilityScope,
+    RequestDecisionStatus,
+    ShiftStatus,
     StaffRole,
+    TimesheetStatus,
 )
 
 
@@ -303,3 +306,255 @@ class PolicyQueryResponse(BaseModel):
     answer: str
     citations: list[PolicyCitationOut]
     injection_filtered_count: int
+
+
+class ShiftCreate(BaseModel):
+    staff_id: int = Field(gt=0)
+    department: str = Field(min_length=2, max_length=100)
+    role_title: str = Field(min_length=2, max_length=100)
+    start_at: datetime
+    end_at: datetime
+    break_minutes: int = Field(default=30, ge=0, le=360)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_times(self) -> "ShiftCreate":
+        if self.end_at <= self.start_at:
+            raise ValueError("end_at must be after start_at.")
+        return self
+
+
+class ShiftUpdate(BaseModel):
+    staff_id: int | None = Field(default=None, gt=0)
+    role_title: str | None = Field(default=None, min_length=2, max_length=100)
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    break_minutes: int | None = Field(default=None, ge=0, le=360)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class ShiftOut(BaseModel):
+    id: int
+    staff_id: int
+    staff_code: str
+    staff_name: str
+    department: str
+    role_title: str
+    shift_date: date
+    start_at: datetime
+    end_at: datetime
+    break_minutes: int
+    scheduled_minutes: int
+    status: ShiftStatus
+    credential_readiness: str
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ShiftChangeCreate(BaseModel):
+    shift_id: int = Field(gt=0)
+    proposed_replacement_id: int | None = Field(default=None, gt=0)
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: Literal["APPROVED", "REJECTED"]
+    review_reason: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_reason(self) -> "ApprovalDecisionRequest":
+        if self.decision == "REJECTED":
+            cleaned = (self.review_reason or "").strip()
+            if len(cleaned) < 5:
+                raise ValueError("review_reason must be at least 5 characters when rejecting.")
+        return self
+
+
+class ShiftChangeOut(BaseModel):
+    id: int
+    shift_id: int
+    shift_date: date
+    shift_start_at: datetime
+    shift_end_at: datetime
+    department: str
+    requester_id: int
+    requester_name: str
+    proposed_replacement_id: int | None
+    proposed_replacement_name: str | None
+    reason: str
+    status: RequestDecisionStatus
+    reviewed_by_id: int | None
+    reviewed_by_name: str | None
+    reviewed_at: datetime | None
+    review_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class LeaveTypeCreate(BaseModel):
+    code: str = Field(min_length=2, max_length=64, pattern=r"^[A-Z0-9_-]+$")
+    name: str = Field(min_length=2, max_length=150)
+    description: str = Field(min_length=5, max_length=1000)
+    requires_document: bool = False
+
+
+class LeaveTypeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    description: str
+    requires_document: bool
+    is_active: bool
+
+
+class LeaveEntitlementSet(BaseModel):
+    staff_id: int = Field(gt=0)
+    leave_type_id: int = Field(gt=0)
+    year: int = Field(ge=2020, le=2100)
+    total_days: int = Field(ge=0, le=365)
+
+
+class LeaveBalanceOut(BaseModel):
+    leave_type_id: int
+    leave_type_code: str
+    leave_type_name: str
+    year: int
+    configured: bool
+    total_days: int | None
+    used_days: int
+    pending_days: int
+    remaining_days: int | None
+
+
+class LeaveRequestCreate(BaseModel):
+    leave_type_id: int = Field(gt=0)
+    start_date: date
+    end_date: date
+    reason: str = Field(min_length=5, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "LeaveRequestCreate":
+        if self.end_date < self.start_date:
+            raise ValueError("end_date cannot be earlier than start_date.")
+        return self
+
+
+class LeaveRequestOut(BaseModel):
+    id: int
+    staff_id: int
+    staff_code: str
+    staff_name: str
+    department: str
+    leave_type_id: int
+    leave_type_code: str
+    leave_type_name: str
+    start_date: date
+    end_date: date
+    days_requested: int
+    reason: str
+    status: RequestDecisionStatus
+    has_supporting_document: bool
+    supporting_doc_original_name: str | None
+    reviewed_by_id: int | None
+    reviewed_by_name: str | None
+    reviewed_at: datetime | None
+    review_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TimesheetSubmit(BaseModel):
+    shift_id: int = Field(gt=0)
+    actual_start_at: datetime
+    actual_end_at: datetime
+    break_minutes: int = Field(default=0, ge=0, le=360)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_times(self) -> "TimesheetSubmit":
+        if self.actual_end_at <= self.actual_start_at:
+            raise ValueError("actual_end_at must be after actual_start_at.")
+        return self
+
+
+class TimesheetResubmit(BaseModel):
+    actual_start_at: datetime
+    actual_end_at: datetime
+    break_minutes: int = Field(default=0, ge=0, le=360)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_times(self) -> "TimesheetResubmit":
+        if self.actual_end_at <= self.actual_start_at:
+            raise ValueError("actual_end_at must be after actual_start_at.")
+        return self
+
+
+class TimesheetOut(BaseModel):
+    id: int
+    shift_id: int
+    staff_id: int
+    staff_code: str
+    staff_name: str
+    department: str
+    shift_date: date
+    scheduled_start_at: datetime
+    scheduled_end_at: datetime
+    scheduled_minutes: int
+    actual_start_at: datetime
+    actual_end_at: datetime
+    break_minutes: int
+    recorded_minutes: int
+    variance_minutes: int
+    notes: str | None
+    status: TimesheetStatus
+    revision_count: int
+    reviewed_by_id: int | None
+    reviewed_by_name: str | None
+    reviewed_at: datetime | None
+    review_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    recipient_id: int
+    event_type: str
+    title: str
+    message: str
+    entity_type: str
+    entity_id: str
+    is_read: bool
+    read_at: datetime | None
+    created_at: datetime
+
+
+class StaffDashboardOut(BaseModel):
+    upcoming_shifts: list[ShiftOut]
+    pending_shift_changes_count: int
+    pending_leave_count: int
+    approved_leave_upcoming_count: int
+    submitted_timesheets_count: int
+    rejected_timesheets_count: int
+    unread_notifications_count: int
+    credential_readiness_status: str
+
+
+class ManagerDashboardOut(BaseModel):
+    department: str
+    active_staff_count: int
+    upcoming_shifts_count: int
+    pending_shift_changes_count: int
+    pending_leave_requests_count: int
+    submitted_timesheets_count: int
+    pending_credentials_count: int
+    upcoming_leave_overlaps_count: int
+    unread_notifications_count: int
+    historical_approved_leaves_count: int
+    historical_approved_timesheets_count: int

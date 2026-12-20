@@ -6,7 +6,19 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.logging_config import configure_logging
-from app.routers import audit, auth, catalogue, credentials, policies, staff
+from app.routers import (
+    audit,
+    auth,
+    catalogue,
+    credentials,
+    dashboard,
+    leave,
+    notifications,
+    policies,
+    schedules,
+    staff,
+    timesheets,
+)
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -43,6 +55,11 @@ app.include_router(catalogue.router)
 app.include_router(credentials.router)
 app.include_router(audit.router)
 app.include_router(policies.router)
+app.include_router(schedules.router)
+app.include_router(leave.router)
+app.include_router(timesheets.router)
+app.include_router(notifications.router)
+app.include_router(dashboard.router)
 
 
 @app.get("/health", tags=["Health"])

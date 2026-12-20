@@ -14,7 +14,11 @@ Staffline is not a patient-management system, medical diagnosis tool, or autonom
 - **Credential Catalogue**: Configurable credential types, categories, verification requirements, readiness flags, and validity periods.
 - **Credential Lifecycle & Readiness**: Server-enforced state transitions (`PENDING`, `UNDER_REVIEW`, `VERIFIED`, `REJECTED`, `EXPIRED`), private source evidence uploads, resubmission of rejected/expired items, and server-side expiry/readiness evaluation.
 - **Policy Intelligence**: Admin-managed policy registration (`PDF`/`TXT`), versioned uploads with automatic archival of superseded active versions, text extraction with page/section metadata, deterministic chunking and vector indexing, permission-filtered retrieval, grounded answers with citations, insufficient-evidence responses, and reprocessing recovery.
-- **Audit Trail**: Append-only operational audit records for credential submissions, evidence uploads, verification decisions, policy operations, and administrative actions.
+- **Workforce Scheduling & Shift Changes**: Department-scoped shift scheduling (including overnight shifts), overlap/leave/inactive-staff validation, credential readiness indicators, and staff-initiated shift-change requests with manager approval.
+- **Leave Management**: Leave type configuration, explicitly configured vs unconfigured leave entitlements, leave applications with optional private supporting documents, overlap checks, and manager approval/cancellation.
+- **Timesheets**: Shift-linked actual working hours and break recording, scheduled vs recorded variance comparison, rejection/resubmission with revision tracking, and manager approval (without payroll calculation).
+- **Dashboards & In-App Notifications**: Database-backed staff and department manager dashboards plus recipient-scoped, deduplicated in-app notifications.
+- **Audit Trail**: Append-only operational audit records for credential submissions, evidence uploads, verification decisions, policy operations, workforce approvals, and administrative actions.
 
 ## Technology & Architecture
 

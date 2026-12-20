@@ -112,3 +112,11 @@ Tracks versioned policy uploads, processing status (`PENDING`, `PROCESSING`, `RE
 
 ### `policy_chunks`
 Stores extracted page/section chunks, prompt-injection flags, and 64-dimensional embeddings (`pgvector` `vector(64)` on PostgreSQL; JSON `Text` on SQLite).
+
+### Workforce Operations Tables (`0004_workforce_operations`)
+
+- `shifts`: Staff shift assignments (`shift_date`, timezone-aware `start_at`/`end_at` with `CHECK (end_at > start_at)`, `break_minutes`, `status` in `SCHEDULED | COMPLETED | CANCELLED`).
+- `shift_change_requests`: Staff-initiated change/swap requests with partial unique index `uq_pending_shift_change` on `(shift_id)` where `status = 'PENDING'`.
+- `leave_types`, `leave_entitlements` (unique `(staff_id, leave_type_id, year)`), and `leave_requests` (`CHECK (end_date >= start_date)` and optional private supporting document metadata).
+- `timesheets`: Shift-linked recorded hours (`uq_timesheet_shift` on `shift_id`, `CHECK (actual_end_at > actual_start_at)`, `revision_count`, `SUBMITTED | APPROVED | REJECTED`).
+- `notifications`: Recipient-scoped in-app notifications with `dedupe_key` uniqueness and read-state tracking.
