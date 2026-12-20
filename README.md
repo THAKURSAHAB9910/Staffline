@@ -91,6 +91,8 @@ See [TEST_STRATEGY.md](TEST_STRATEGY.md) and [CLAIM_VERIFICATION.md](CLAIM_VERIF
 
 ## Known Technical Limitations
 
-- Policy retrieval currently uses a deterministic 64-dimensional hashed token/bigram embedding (`DeterministicHashEmbeddingProvider`) and deterministic grounded synthesis (`generation_mode: deterministic_grounded`) rather than a trained semantic embedding model or live external LLM.
-- Pattern-based prompt-injection filtering is defense-in-depth alongside treating retrieved text as untrusted data.
+- By default (when `POLICY_EMBEDDING_PROVIDER=deterministic_hash` and `POLICY_LLM_PROVIDER=deterministic`), policy retrieval and assistant workflows use a 64-dimensional hashed token/bigram baseline and deterministic grounded synthesis (`generation_mode: deterministic_grounded`). Enabling `sentence_transformer` (e.g., `BAAI/bge-small-en-v1.5`, 384-dim) or `openai` providers requires installing `sentence-transformers` or configuring `POLICY_EMBEDDING_API_KEY` / `POLICY_LLM_API_KEY` and running `POST /api/policies/reindex`.
+- Pattern-based prompt-injection filtering is defense-in-depth alongside treating retrieved text as untrusted data inside `<untrusted_policy_excerpt>` delimiters.
+- Voice input and speech synthesis rely on browser-native Web Speech APIs (`SpeechRecognition` / `speechSynthesis`); unsupported browsers and denied microphone permissions fall back to full text interaction.
+- Workforce analytics are ETL-driven daily snapshots (`analytics_department_daily`) rather than real-time streaming analytics, and `overtime_indicator_hours` is an operational hours indicator rather than a payroll calculation.
 - Full multi-container `docker compose up` runtime has not been verified end-to-end.

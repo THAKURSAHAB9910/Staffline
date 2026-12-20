@@ -68,12 +68,20 @@ export default function DashboardPage() {
                 <h2 className="text-base font-semibold text-slate-900">
                   Department Overview ({mgrDash.department})
                 </h2>
-                <Link
-                  href="/approvals"
-                  className="text-xs font-semibold text-teal-800 hover:underline"
-                >
-                  Open Approval Queue →
-                </Link>
+                <div className="flex items-center gap-4">
+                  <Link
+                    href="/analytics"
+                    className="text-xs font-semibold text-teal-800 hover:underline"
+                  >
+                    Workforce Analytics →
+                  </Link>
+                  <Link
+                    href="/approvals"
+                    className="text-xs font-semibold text-teal-800 hover:underline"
+                  >
+                    Open Approval Queue →
+                  </Link>
+                </div>
               </div>
               <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div className="rounded border border-slate-200 bg-slate-50 p-3">

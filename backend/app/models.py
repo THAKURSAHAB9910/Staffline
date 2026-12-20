@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -343,6 +344,9 @@ class PolicyVersion(Base):
     source_document_content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
     source_document_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_document_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)
     uploaded_by_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True
     )
@@ -377,6 +381,13 @@ class PolicyChunk(Base):
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     has_injection_signal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     embedding: Mapped[list[float] | None] = mapped_column(PortableVector(64), nullable=True)
+    embedding_semantic: Mapped[list[float] | None] = mapped_column(
+        PortableVector(384), nullable=True
+    )
+    embedding_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -652,4 +663,169 @@ class Notification(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+
+
+class AgentProposalStatus(enum.StrEnum):
+    PROPOSED = "PROPOSED"
+    CONFIRMED = "CONFIRMED"
+    DECLINED = "DECLINED"
+
+
+class AgentActionProposal(Base):
+    __tablename__ = "agent_action_proposals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    proposal_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    actor_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[AgentProposalStatus] = mapped_column(
+        Enum(AgentProposalStatus, native_enum=False, length=32),
+        nullable=False,
+        default=AgentProposalStatus.PROPOSED,
+        index=True,
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+
+
+class DimStaffHistory(Base):
+    __tablename__ = "dim_staff_history"
+    __table_args__ = (
+        Index(
+            "uq_dim_staff_current",
+            "staff_id",
+            unique=True,
+            sqlite_where=text("is_current = 1"),
+            postgresql_where=text("is_current IS TRUE"),
+        ),
+    )
+
+    history_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    staff_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    staff_code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    work_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    department: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    job_role: Mapped[str] = mapped_column(String(100), nullable=False)
+    employment_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    record_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    effective_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+
+
+class DataImportDataset(enum.StrEnum):
+    STAFF_PROFILES = "STAFF_PROFILES"
+    SHIFTS = "SHIFTS"
+
+
+class DataImportStatus(enum.StrEnum):
+    PREVIEWED = "PREVIEWED"
+    APPLIED = "APPLIED"
+    FAILED = "FAILED"
+
+
+class DataImportJob(Base):
+    __tablename__ = "data_import_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    import_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    dataset_type: Mapped[DataImportDataset] = mapped_column(
+        Enum(DataImportDataset, native_enum=False, length=32), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    source_checksum: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[DataImportStatus] = mapped_column(
+        Enum(DataImportStatus, native_enum=False, length=32),
+        nullable=False,
+        default=DataImportStatus.PREVIEWED,
+        index=True,
+    )
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    valid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    invalid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    inserted_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_duplicates: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_report_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EtlRunStatus(enum.StrEnum):
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+
+
+class EtlRun(Base):
+    __tablename__ = "etl_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    trigger_type: Mapped[str] = mapped_column(String(32), nullable=False, default="MANUAL")
+    status: Mapped[EtlRunStatus] = mapped_column(
+        Enum(EtlRunStatus, native_enum=False, length=32),
+        nullable=False,
+        default=EtlRunStatus.RUNNING,
+        index=True,
+    )
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    source_records_extracted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rows_loaded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_departments_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    triggered_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("staff_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AnalyticsDepartmentDaily(Base):
+    __tablename__ = "analytics_department_daily"
+    __table_args__ = (
+        UniqueConstraint("snapshot_date", "department", name="uq_analytics_dept_daily"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    snapshot_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    department: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    active_staff_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    scheduled_shifts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    covered_shifts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    scheduled_hours: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    recorded_hours: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    overtime_indicator_hours: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    approved_leave_requests_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pending_approvals_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    verified_credentials_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ready_staff_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    avg_approval_turnaround_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    etl_run_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("etl_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

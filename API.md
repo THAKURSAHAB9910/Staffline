@@ -50,7 +50,9 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 - `POST /api/policies/versions/{version_id}/archive` — Archives an active policy version (`ADMIN` only).
 - `POST /api/policies/versions/{version_id}/reprocess` — Re-runs extraction, chunking, and embedding (`ADMIN` only).
 - `GET /api/policies/versions/{version_id}/document` — Downloads the private policy source file for authorized users.
-- `POST /api/policies/query` — Runs permission-filtered retrieval over `ACTIVE` + `READY` policies and returns a grounded answer (`generation_mode: deterministic_grounded`) with page/section citations or `INSUFFICIENT_EVIDENCE`.
+- `GET /api/policies/provider-status` — Returns configured embedding and LLM provider/model metadata without exposing secrets (`ADMIN` only).
+- `POST /api/policies/reindex` — Reindexes active policy versions for the configured embedding provider/model without deactivating working versions on failure (`ADMIN` only).
+- `POST /api/policies/query` — Runs permission-filtered hybrid retrieval (semantic + lexical RRF) over `ACTIVE` + `READY` policies matching the active embedding model and returns `ANSWERED`, `CONFLICTING_EVIDENCE`, or `INSUFFICIENT_EVIDENCE` with `generation_mode` (`llm_grounded` or `deterministic_grounded`), optional `fallback_reason`, and citations.
 
 ## Workforce Scheduling & Shift Changes
 
@@ -67,3 +69,18 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 - `GET /api/timesheets`, `POST /api/timesheets`, `POST /api/timesheets/{id}/resubmit`, `POST /api/timesheets/{id}/decision`
 - `GET /api/notifications`, `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`
 - `GET /api/dashboard/staff`, `GET /api/dashboard/manager`
+
+## Workforce Assistant
+
+- `GET /api/assistant/tools`: Lists registered assistant tools with role-based `authorized` flags for the current user.
+- `POST /api/assistant/query`: Executes one of four bounded workflows (`policy_assistant`, `staff_self_service`, `manager_decision_support` [Manager/Admin only], `workforce_operations`) with at most 3 server-authorized tool calls (`TOOL_TIMEOUT_SECONDS = 5.0`), returning `generation_mode` (`llm_grounded` or `deterministic_grounded`), verified tool outputs, policy citations, and optional `proposed_action`.
+- `POST /api/assistant/proposals/{proposal_uid}/confirm`: Explicitly confirms or declines a pending `AgentActionProposal` (`MARK_ALL_NOTIFICATIONS_READ` or `APPROVE_SHIFT_CHANGE`), revalidating actor ownership, role/department permissions, and current record state (`409` on replay).
+
+## Data Engineering & Workforce Analytics
+
+- `GET /api/data-engineering/contracts`: Lists explicit Pydantic CSV data contracts (`STAFF_PROFILES`, `SHIFTS`), required/optional fields, uniqueness keys, and compatibility rules (Manager/Admin).
+- `POST /api/data-engineering/imports/preview`, `POST /api/data-engineering/imports/apply`, `GET /api/data-engineering/imports`: Admin-only CSV preview, validation, idempotent apply (`idempotency_key`), row-level error reporting, and import history.
+- `POST /api/data-engineering/etl/run`, `GET /api/data-engineering/etl/runs`: Admin-triggered daily department ETL (`MANUAL`) and run history (`Admin`/`Manager`).
+- `GET /api/analytics/overview`: Department-scoped live operational counts and historical ETL analytical metrics with date-range filtering, missing-data (`null`) vs zero distinction, data freshness, and metric definitions (`Manager` scoped to own department; `Admin` all/filtered; `Staff` `403`).
+- `GET /api/analytics/history/staff`: SCD Type 2 `dim_staff_history` records with optional `as_of` point-in-time reconstruction (`Manager` scoped to own department; `Admin` all/filtered).
+- `PATCH /api/staff/{staff_id}`: Admin-only staff attribute update (`department`, `job_role`, `employment_status`, `role`) with automatic SCD Type 2 dimension transition.

@@ -30,11 +30,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: "/leave", label: "Leave" },
     { href: "/timesheets", label: "Timesheets" },
     ...(user.role !== "STAFF" ? [{ href: "/approvals", label: "Approvals" }] : []),
+    ...(user.role !== "STAFF" ? [{ href: "/analytics", label: "Analytics" }] : []),
     { href: "/staff", label: "Directory" },
     { href: `/staff/${user.id}`, label: "My Profile" },
     ...(user.role !== "STAFF" ? [{ href: "/reviews", label: "Review Queue" }] : []),
     { href: "/catalogue", label: "Catalogue" },
     { href: "/policies", label: "Policies" },
+    { href: "/assistant", label: "Assistant" },
     { href: "/notifications", label: "Notifications" },
     ...(user.role !== "STAFF" ? [{ href: "/audit", label: "Audit Trail" }] : []),
   ];

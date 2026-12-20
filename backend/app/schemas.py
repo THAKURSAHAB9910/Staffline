@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -255,6 +255,9 @@ class PolicyVersionOut(BaseModel):
     source_document_original_name: str | None
     source_document_content_type: str | None
     source_document_size_bytes: int | None
+    embedding_provider: str | None = None
+    embedding_model: str | None = None
+    embedding_dimensions: int | None = None
     archived_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -301,11 +304,37 @@ class PolicyCitationOut(BaseModel):
 
 class PolicyQueryResponse(BaseModel):
     query: str
-    status: Literal["ANSWERED", "INSUFFICIENT_EVIDENCE"]
+    status: Literal["ANSWERED", "INSUFFICIENT_EVIDENCE", "CONFLICTING_EVIDENCE"]
     generation_mode: str
+    fallback_reason: str | None = None
     answer: str
     citations: list[PolicyCitationOut]
     injection_filtered_count: int
+
+
+class PolicyReindexRequest(BaseModel):
+    document_id: int | None = Field(default=None, gt=0)
+    version_id: int | None = Field(default=None, gt=0)
+    force: bool = False
+
+
+class PolicyReindexResponse(BaseModel):
+    embedding_provider: str
+    embedding_model: str
+    embedding_dimensions: int
+    reindexed_count: int
+    skipped_count: int
+    failed_count: int
+    failed_version_ids: list[int]
+
+
+class PolicyProviderStatusOut(BaseModel):
+    embedding_provider: str
+    embedding_model: str
+    embedding_dimensions: int
+    llm_provider: str
+    llm_model: str
+    llm_configured: bool
 
 
 class ShiftCreate(BaseModel):
@@ -558,3 +587,181 @@ class ManagerDashboardOut(BaseModel):
     unread_notifications_count: int
     historical_approved_leaves_count: int
     historical_approved_timesheets_count: int
+
+
+class AssistantToolInfoOut(BaseModel):
+    name: str
+    description: str
+    authorized: bool
+
+
+class AssistantQueryRequest(BaseModel):
+    workflow: Literal[
+        "policy_assistant",
+        "staff_self_service",
+        "manager_decision_support",
+        "workforce_operations",
+    ] = "workforce_operations"
+    query: str = Field(min_length=2, max_length=1000)
+
+
+class AssistantToolExecutionOut(BaseModel):
+    tool_name: str
+    status: Literal["OK", "DENIED", "ERROR"]
+    summary: str
+    data: dict[str, Any] = {}
+
+
+class AssistantProposalOut(BaseModel):
+    proposal_uid: str
+    action_type: str
+    summary: str
+    payload: dict[str, Any] = {}
+    status: str
+
+
+class AssistantQueryResponse(BaseModel):
+    workflow: str
+    status: Literal["ANSWERED", "INSUFFICIENT_EVIDENCE", "CONFLICTING_EVIDENCE"]
+    generation_mode: str
+    fallback_reason: str | None = None
+    answer: str
+    tools_executed: list[AssistantToolExecutionOut]
+    citations: list[dict[str, Any]]
+    proposed_action: AssistantProposalOut | None = None
+
+
+class AssistantConfirmRequest(BaseModel):
+    confirmed: bool = True
+
+
+class AssistantConfirmResponse(BaseModel):
+    proposal_uid: str
+    status: str
+    result: dict[str, Any]
+
+
+class StaffUpdate(BaseModel):
+    department: str | None = Field(default=None, min_length=2, max_length=100)
+    job_role: str | None = Field(default=None, min_length=2, max_length=100)
+    employment_status: EmploymentStatus | None = None
+    role: StaffRole | None = None
+
+
+class DimStaffHistoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    history_id: int
+    staff_id: int
+    staff_code: str
+    full_name: str
+    work_email: str
+    department: str
+    job_role: str
+    employment_status: str
+    role: str
+    effective_from: datetime
+    effective_to: datetime | None
+    is_current: bool
+
+
+class DataContractOut(BaseModel):
+    dataset_type: str
+    version: str
+    required_fields: list[str]
+    optional_fields: list[str]
+    uniqueness: list[str]
+    valid_statuses: list[str]
+    compatibility_rule: str
+
+
+class DataImportErrorOut(BaseModel):
+    row: int
+    error: str
+
+
+class DataImportJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    import_uid: str
+    dataset_type: str
+    idempotency_key: str | None
+    source_checksum: str
+    filename: str
+    status: str
+    total_rows: int
+    valid_rows: int
+    invalid_rows: int
+    inserted_rows: int
+    skipped_duplicates: int
+    created_at: datetime
+    applied_at: datetime | None
+    errors: list[DataImportErrorOut] = []
+
+
+class EtlRunRequest(BaseModel):
+    start_date: date
+    end_date: date
+    simulate_failure_department: str | None = Field(default=None, max_length=100)
+
+
+class EtlRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    run_uid: str
+    trigger_type: str
+    status: str
+    start_date: date
+    end_date: date
+    source_records_extracted: int
+    rows_loaded: int
+    failed_departments_count: int
+    error_summary: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class AnalyticsDailyPointOut(BaseModel):
+    snapshot_date: date
+    department: str
+    active_staff_count: int
+    scheduled_shifts_count: int
+    covered_shifts_count: int
+    scheduled_hours: float
+    recorded_hours: float
+    overtime_indicator_hours: float
+    approved_leave_requests_count: int
+    pending_approvals_count: int
+    verified_credentials_count: int
+    ready_staff_count: int
+    avg_approval_turnaround_hours: float | None
+
+
+class AnalyticsMetricDefinitionsOut(BaseModel):
+    scheduled_hours: str
+    recorded_hours: str
+    overtime_indicator_hours: str
+    shift_coverage_rate: str
+    credential_readiness_rate: str
+    avg_approval_turnaround_hours: str
+
+
+class AnalyticsOverviewOut(BaseModel):
+    scope_department: str | None
+    start_date: date
+    end_date: date
+    has_historical_data: bool
+    last_etl_run_at: datetime | None
+    last_etl_status: str | None
+    live_active_staff_count: int
+    live_pending_approvals_count: int
+    configured_entitlements_count: int
+    unconfigured_entitlement_staff_count: int
+    total_scheduled_hours: float
+    total_recorded_hours: float
+    total_overtime_indicator_hours: float
+    shift_coverage_rate: float | None
+    credential_readiness_rate: float | None
+    avg_approval_turnaround_hours: float | None
+    daily_series: list[AnalyticsDailyPointOut]
+    metric_definitions: AnalyticsMetricDefinitionsOut

@@ -2,10 +2,14 @@ import hashlib
 import math
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+import httpx
 from pypdf import PdfReader
+
+from app.config import get_settings
 
 MAX_POLICY_PAGES = 100
 MAX_POLICY_EXTRACTED_CHARS = 500_000
@@ -76,18 +80,28 @@ STOPWORDS = {
 }
 
 
+class EmbeddingProviderError(RuntimeError):
+    """Raised when an embedding provider fails to initialize, embed, or match dimensions."""
+
+
 class EmbeddingProvider(Protocol):
     provider_name: str
+    model_name: str
     dimensions: int
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
 
 
 class DeterministicHashEmbeddingProvider:
-    """Deterministic 64-dim hashed token+bigram embedding provider for local and CI testing."""
+    """Deterministic hashed token+bigram baseline embedding provider for tests and fallback."""
 
-    provider_name = "deterministic_hash_v1"
-    dimensions = 64
+    provider_name = "deterministic_hash"
+
+    def __init__(self, model_name: str = "hash-blake2b-64", dimensions: int = 64):
+        if dimensions <= 0:
+            raise EmbeddingProviderError("Embedding dimensions must be positive.")
+        self.model_name = model_name
+        self.dimensions = dimensions
 
     @staticmethod
     def _stem(token: str) -> str:
@@ -129,8 +143,134 @@ class DeterministicHashEmbeddingProvider:
         return [self.embed_text(t) for t in texts]
 
 
+@lru_cache(maxsize=4)
+def _load_sentence_transformer(model_name: str):
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as exc:
+        raise EmbeddingProviderError(
+            "sentence-transformers package is not installed in this environment."
+        ) from exc
+    try:
+        return SentenceTransformer(model_name)
+    except Exception as exc:
+        raise EmbeddingProviderError(
+            f"Failed to load SentenceTransformer model '{model_name}': {type(exc).__name__}"
+        ) from exc
+
+
+class SentenceTransformerEmbeddingProvider:
+    """Local neural semantic embedding provider backed by sentence-transformers."""
+
+    provider_name = "sentence_transformer"
+
+    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", dimensions: int = 384):
+        if dimensions <= 0:
+            raise EmbeddingProviderError("Embedding dimensions must be positive.")
+        self.model_name = model_name
+        self.dimensions = dimensions
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        model = _load_sentence_transformer(self.model_name)
+        try:
+            encoded = model.encode(texts, normalize_embeddings=True)
+        except Exception as exc:
+            raise EmbeddingProviderError(
+                f"SentenceTransformer inference failed: {type(exc).__name__}"
+            ) from exc
+
+        vectors = [
+            [float(x) for x in (row.tolist() if hasattr(row, "tolist") else row)] for row in encoded
+        ]
+        for vec in vectors:
+            if len(vec) != self.dimensions:
+                raise EmbeddingProviderError(
+                    f"Model '{self.model_name}' produced {len(vec)}-dim vector; expected {self.dimensions}."
+                )
+        return vectors
+
+
+class OpenAIEmbeddingProvider:
+    """HTTP semantic embedding provider for OpenAI-compatible /embeddings endpoints."""
+
+    provider_name = "openai"
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str | None,
+        model_name: str,
+        dimensions: int,
+        timeout_seconds: float = 15.0,
+    ):
+        if not api_key:
+            raise EmbeddingProviderError(
+                "POLICY_EMBEDDING_API_KEY is required for openai embeddings."
+            )
+        if dimensions <= 0:
+            raise EmbeddingProviderError("Embedding dimensions must be positive.")
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model_name = model_name
+        self.dimensions = dimensions
+        self.timeout_seconds = timeout_seconds
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        try:
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                resp = client.post(
+                    f"{self.base_url}/embeddings",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={"model": self.model_name, "input": texts},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+        except Exception as exc:
+            raise EmbeddingProviderError(
+                f"Embedding HTTP request failed: {type(exc).__name__}"
+            ) from exc
+
+        data = payload.get("data")
+        if not isinstance(data, list) or len(data) != len(texts):
+            raise EmbeddingProviderError("Embedding API returned unexpected data payload.")
+        vectors: list[list[float]] = []
+        for item in sorted(data, key=lambda d: d.get("index", 0)):
+            vec = [float(x) for x in item.get("embedding", [])]
+            if len(vec) != self.dimensions:
+                raise EmbeddingProviderError(
+                    f"Embedding API returned {len(vec)}-dim vector; expected {self.dimensions}."
+                )
+            vectors.append(vec)
+        return vectors
+
+
 def get_embedding_provider() -> EmbeddingProvider:
-    return DeterministicHashEmbeddingProvider()
+    settings = get_settings()
+    provider = settings.policy_embedding_provider.strip().lower()
+    if provider == "deterministic_hash":
+        return DeterministicHashEmbeddingProvider(
+            model_name=settings.policy_embedding_model,
+            dimensions=settings.policy_embedding_dimensions,
+        )
+    if provider == "sentence_transformer":
+        return SentenceTransformerEmbeddingProvider(
+            model_name=settings.policy_embedding_model,
+            dimensions=settings.policy_embedding_dimensions,
+        )
+    if provider == "openai":
+        return OpenAIEmbeddingProvider(
+            base_url=settings.policy_embedding_base_url,
+            api_key=settings.policy_embedding_api_key,
+            model_name=settings.policy_embedding_model,
+            dimensions=settings.policy_embedding_dimensions,
+            timeout_seconds=settings.policy_llm_timeout_seconds,
+        )
+    raise EmbeddingProviderError(f"Unsupported POLICY_EMBEDDING_PROVIDER: '{provider}'.")
 
 
 @dataclass(frozen=True)

@@ -111,7 +111,7 @@ Tracks versioned policy uploads, processing status (`PENDING`, `PROCESSING`, `RE
 - Unique `(document_id, version_number)` and partial unique index `uq_active_policy_version` on `(document_id)` where `status = 'ACTIVE'`.
 
 ### `policy_chunks`
-Stores extracted page/section chunks, prompt-injection flags, and 64-dimensional embeddings (`pgvector` `vector(64)` on PostgreSQL; JSON `Text` on SQLite).
+Stores extracted page/section chunks, prompt-injection flags, embedding provenance (`embedding_provider`, `embedding_model`, `embedding_dimensions`), 64-dim `embedding` (`Vector(64)`), 384-dim `embedding_semantic` (`Vector(384)` with `HNSW` cosine index on PostgreSQL), `embedding_data` JSON fallback, and PostgreSQL GIN FTS index (`to_tsvector('english', content)`) (`0005_policy_semantic_hybrid`).
 
 ### Workforce Operations Tables (`0004_workforce_operations`)
 
@@ -120,3 +120,14 @@ Stores extracted page/section chunks, prompt-injection flags, and 64-dimensional
 - `leave_types`, `leave_entitlements` (unique `(staff_id, leave_type_id, year)`), and `leave_requests` (`CHECK (end_date >= start_date)` and optional private supporting document metadata).
 - `timesheets`: Shift-linked recorded hours (`uq_timesheet_shift` on `shift_id`, `CHECK (actual_end_at > actual_start_at)`, `revision_count`, `SUBMITTED | APPROVED | REJECTED`).
 - `notifications`: Recipient-scoped in-app notifications with `dedupe_key` uniqueness and read-state tracking.
+
+### Workforce Assistant Tables (`0006_agent_proposals`)
+
+- `agent_action_proposals`: Stores proposed consequential assistant actions (`proposal_uid` unique, `actor_id` FK to `staff_profiles`, `action_type`, `entity_type`, `entity_id`, `summary`, `payload_json`, `status` in `PROPOSED | CONFIRMED | DECLINED`, `created_at`, `confirmed_at`) so proposals never mutate state without explicit confirmation and cannot be replayed.
+
+### Data Engineering, SCD Type 2 & Analytics Tables (`0007_data_eng_scd2_analytics`)
+
+- `dim_staff_history`: SCD Type 2 dimension for `staff_profiles` organisational attributes (`history_id` surrogate PK, `staff_id` FK, `staff_code` business key, `department`, `job_role`, `employment_status`, `role`, `record_hash`, `effective_from`, `effective_to`, `is_current`, and partial unique index `uq_dim_staff_current` on `(staff_id)` where `is_current` is true).
+- `data_import_jobs`: Tracks CSV preview/apply jobs (`import_uid`, `dataset_type`, optional unique `idempotency_key`, `source_checksum`, row counts, `error_report_json`, `status` in `PREVIEWED | APPLIED | FAILED`).
+- `etl_runs`: Tracks workforce ETL executions (`run_uid`, `trigger_type`, `status` in `RUNNING | COMPLETED | PARTIAL | FAILED`, `start_date`, `end_date`, `source_records_extracted`, `rows_loaded`, `failed_departments_count`, `error_summary`).
+- `analytics_department_daily`: Idempotent daily department analytical snapshots (`UniqueConstraint(snapshot_date, department)`) storing `active_staff_count`, `scheduled_shifts_count`, `covered_shifts_count`, `scheduled_hours`, `recorded_hours`, `overtime_indicator_hours`, `approved_leave_requests_count`, `pending_approvals_count`, `verified_credentials_count`, `ready_staff_count`, nullable `avg_approval_turnaround_hours`, and `etl_run_id`.

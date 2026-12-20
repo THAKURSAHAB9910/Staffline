@@ -21,6 +21,19 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 5 * 1024 * 1024  # 5 MiB
     cors_origins: str = "http://localhost:3000"
 
+    # Policy Intelligence embedding & LLM settings
+    policy_embedding_provider: str = "deterministic_hash"
+    policy_embedding_model: str = "hash-blake2b-64"
+    policy_embedding_dimensions: int = 64
+    policy_embedding_api_key: str | None = None
+    policy_embedding_base_url: str = "https://api.openai.com/v1"
+
+    policy_llm_provider: str = "deterministic"
+    policy_llm_model: str = "deterministic-grounded-v1"
+    policy_llm_api_key: str | None = None
+    policy_llm_base_url: str = "https://api.openai.com/v1"
+    policy_llm_timeout_seconds: float = 15.0
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

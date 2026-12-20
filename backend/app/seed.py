@@ -453,6 +453,17 @@ def seed_database(db: Session) -> None:
     )
     db.commit()
 
+    from app.services.data_engineering import run_workforce_etl
+
+    today = date.today()
+    run_workforce_etl(
+        db,
+        actor=by_code["STF-0001"],
+        start_date=today - timedelta(days=3),
+        end_date=today + timedelta(days=3),
+        trigger_type="SEED",
+    )
+
 
 if __name__ == "__main__":
     with SessionLocal() as session:

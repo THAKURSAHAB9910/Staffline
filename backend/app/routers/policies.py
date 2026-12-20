@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
@@ -6,6 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import get_settings
 from app.database import get_db
 from app.models import (
     PolicyChunk,
@@ -20,13 +22,17 @@ from app.schemas import (
     PolicyCitationOut,
     PolicyDocumentCreate,
     PolicyDocumentOut,
+    PolicyProviderStatusOut,
     PolicyQueryRequest,
     PolicyQueryResponse,
+    PolicyReindexRequest,
+    PolicyReindexResponse,
     PolicyVersionOut,
 )
 from app.security import get_current_user, require_roles
 from app.services.audit import record_audit_event
 from app.services.policy_pipeline import (
+    EmbeddingProviderError,
     chunk_pages,
     extract_pages_from_file,
     get_embedding_provider,
@@ -95,10 +101,18 @@ def _process_version_pipeline(db: Session, version: PolicyVersion) -> None:
                     content=chunk.content,
                     token_count=chunk.token_count,
                     has_injection_signal=chunk.has_injection_signal,
-                    embedding=vec,
+                    embedding=vec if embedder.dimensions == 64 else None,
+                    embedding_semantic=vec if embedder.dimensions == 384 else None,
+                    embedding_data=json.dumps(vec),
+                    embedding_provider=embedder.provider_name,
+                    embedding_model=embedder.model_name,
+                    embedding_dimensions=embedder.dimensions,
                 )
             )
         version.chunk_count = len(chunks)
+        version.embedding_provider = embedder.provider_name
+        version.embedding_model = embedder.model_name
+        version.embedding_dimensions = embedder.dimensions
         version.processing_status = PolicyProcessingStatus.READY
         version.processing_error = None
     except Exception as exc:
@@ -174,6 +188,23 @@ def register_policy(
         .where(PolicyDocument.id == doc.id)
     )
     return _doc_to_out(loaded)
+
+
+@router.get("/provider-status", response_model=PolicyProviderStatusOut)
+def get_provider_status(
+    _current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
+) -> PolicyProviderStatusOut:
+    settings = get_settings()
+    return PolicyProviderStatusOut(
+        embedding_provider=settings.policy_embedding_provider,
+        embedding_model=settings.policy_embedding_model,
+        embedding_dimensions=settings.policy_embedding_dimensions,
+        llm_provider=settings.policy_llm_provider,
+        llm_model=settings.policy_llm_model,
+        llm_configured=bool(
+            settings.policy_llm_provider.strip().lower() == "openai" and settings.policy_llm_api_key
+        ),
+    )
 
 
 @router.get("/{doc_id}", response_model=PolicyDocumentOut)
@@ -406,18 +437,136 @@ def download_policy_document(
     )
 
 
+@router.post("/reindex", response_model=PolicyReindexResponse)
+def reindex_policies(
+    payload: PolicyReindexRequest,
+    current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> PolicyReindexResponse:
+    try:
+        embedder = get_embedding_provider()
+        embedder.embed_texts(["provider readiness check"])
+    except EmbeddingProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Embedding provider unavailable: {exc}",
+        ) from exc
+
+    stmt = select(PolicyVersion).order_by(PolicyVersion.id.asc())
+    if payload.version_id is not None:
+        stmt = stmt.where(PolicyVersion.id == payload.version_id)
+    elif payload.document_id is not None:
+        stmt = stmt.where(
+            PolicyVersion.document_id == payload.document_id,
+            PolicyVersion.status == PolicyVersionStatus.ACTIVE,
+        )
+    else:
+        stmt = stmt.where(PolicyVersion.status == PolicyVersionStatus.ACTIVE)
+
+    if db.bind is not None and db.bind.dialect.name != "sqlite":
+        stmt = stmt.with_for_update(of=PolicyVersion)
+    versions = db.scalars(stmt).all()
+
+    reindexed_count = 0
+    skipped_count = 0
+    failed_version_ids: list[int] = []
+
+    for ver in versions:
+        already_matches = (
+            ver.processing_status == PolicyProcessingStatus.READY
+            and ver.embedding_provider == embedder.provider_name
+            and ver.embedding_model == embedder.model_name
+            and ver.embedding_dimensions == embedder.dimensions
+        )
+        if already_matches and not payload.force:
+            skipped_count += 1
+            continue
+
+        # Never deactivate or wipe a working ACTIVE version if reindexing fails
+        if (
+            ver.status == PolicyVersionStatus.ACTIVE
+            and ver.processing_status == PolicyProcessingStatus.READY
+        ):
+            try:
+                file_path = resolve_private_document(ver.source_document_storage_key or "")
+                pages = extract_pages_from_file(file_path, ver.source_document_content_type or "")
+                chunks = chunk_pages(pages)
+                embeddings = embedder.embed_texts([c.content for c in chunks])
+                db.execute(delete(PolicyChunk).where(PolicyChunk.version_id == ver.id))
+                for chunk, vec in zip(chunks, embeddings, strict=True):
+                    db.add(
+                        PolicyChunk(
+                            version_id=ver.id,
+                            chunk_index=chunk.chunk_index,
+                            page_number=chunk.page_number,
+                            section_title=chunk.section_title,
+                            content=chunk.content,
+                            token_count=chunk.token_count,
+                            has_injection_signal=chunk.has_injection_signal,
+                            embedding=vec if embedder.dimensions == 64 else None,
+                            embedding_semantic=vec if embedder.dimensions == 384 else None,
+                            embedding_data=json.dumps(vec),
+                            embedding_provider=embedder.provider_name,
+                            embedding_model=embedder.model_name,
+                            embedding_dimensions=embedder.dimensions,
+                        )
+                    )
+                ver.chunk_count = len(chunks)
+                ver.embedding_provider = embedder.provider_name
+                ver.embedding_model = embedder.model_name
+                ver.embedding_dimensions = embedder.dimensions
+                reindexed_count += 1
+            except Exception:
+                failed_version_ids.append(ver.id)
+        else:
+            _process_version_pipeline(db, ver)
+            if ver.processing_status == PolicyProcessingStatus.READY:
+                reindexed_count += 1
+            else:
+                failed_version_ids.append(ver.id)
+
+    record_audit_event(
+        db,
+        actor=current_user,
+        action="POLICY_REINDEXED",
+        entity_type="policy_index",
+        entity_id=embedder.model_name,
+        summary=(
+            f"Reindexed policies for {embedder.provider_name}/{embedder.model_name} "
+            f"(reindexed={reindexed_count}, skipped={skipped_count}, failed={len(failed_version_ids)})."
+        ),
+    )
+    db.commit()
+    return PolicyReindexResponse(
+        embedding_provider=embedder.provider_name,
+        embedding_model=embedder.model_name,
+        embedding_dimensions=embedder.dimensions,
+        reindexed_count=reindexed_count,
+        skipped_count=skipped_count,
+        failed_count=len(failed_version_ids),
+        failed_version_ids=failed_version_ids,
+    )
+
+
 @router.post("/query", response_model=PolicyQueryResponse)
 def query_policies(
     payload: PolicyQueryRequest,
     current_user: StaffProfile = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PolicyQueryResponse:
-    retrieved = retrieve_authorized_chunks(
-        db,
-        actor=current_user,
-        query=payload.query,
-        top_k=payload.top_k,
-    )
+    try:
+        retrieved = retrieve_authorized_chunks(
+            db,
+            actor=current_user,
+            query=payload.query,
+            top_k=payload.top_k,
+        )
+    except EmbeddingProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Policy retrieval provider unavailable: {exc}",
+        ) from exc
+
     generator = get_answer_generator()
     result = generator.generate(payload.query, retrieved)
 
@@ -427,10 +576,11 @@ def query_policies(
         action="POLICY_QUERIED",
         entity_type="policy_query",
         entity_id=current_user.id,
-        summary=f"Queried policy knowledge base ({result.status}, citations={len(result.citations)}).",
+        summary=f"Queried policy knowledge base ({result.status}, mode={result.generation_mode}, citations={len(result.citations)}).",
         details={
             "status": result.status,
             "generation_mode": result.generation_mode,
+            "fallback_reason": result.fallback_reason,
             "citation_count": len(result.citations),
             "injection_filtered_count": result.injection_filtered_count,
         },
@@ -441,6 +591,7 @@ def query_policies(
         query=payload.query,
         status=result.status,
         generation_mode=result.generation_mode,
+        fallback_reason=result.fallback_reason,
         answer=result.answer,
         citations=[
             PolicyCitationOut(

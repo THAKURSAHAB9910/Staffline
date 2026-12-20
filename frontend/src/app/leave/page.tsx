@@ -224,7 +224,8 @@ export default function LeavePage() {
           <div className="flex items-end">
             <button
               type="submit"
-              className="w-full rounded bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+              disabled={loading || !leaveTypeId}
+              className="w-full rounded bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
             >
               Submit Leave Request
             </button>

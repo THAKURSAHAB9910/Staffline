@@ -6,6 +6,7 @@ import { useAuth } from "@/components/AuthProvider";
 import { ApiError, api } from "@/lib/api";
 import type {
   PolicyDocument,
+  PolicyProviderStatus,
   PolicyQueryResponse,
   PolicySourceType,
   PolicyVisibilityScope,
@@ -14,6 +15,7 @@ import type {
 export default function PoliciesPage() {
   const { user } = useAuth();
   const [policies, setPolicies] = useState<PolicyDocument[]>([]);
+  const [providerStatus, setProviderStatus] = useState<PolicyProviderStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -42,8 +44,12 @@ export default function PoliciesPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.listPolicies(user.role === "ADMIN");
+      const [data, pStatus] = await Promise.all([
+        api.listPolicies(user.role === "ADMIN"),
+        user.role === "ADMIN" ? api.getPolicyProviderStatus() : Promise.resolve(null),
+      ]);
       setPolicies(data);
+      setProviderStatus(pStatus);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load policies.");
     } finally {
@@ -155,15 +161,44 @@ export default function PoliciesPage() {
           </p>
         </div>
         {user?.role === "ADMIN" && (
-          <button
-            type="button"
-            onClick={() => setShowRegister((p) => !p)}
-            className="rounded bg-teal-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-teal-800"
-          >
-            {showRegister ? "Cancel" : "Register Policy"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setError(null);
+                setActionMsg(null);
+                try {
+                  const res = await api.reindexPolicies(false);
+                  setActionMsg(
+                    `Reindexed ${res.reindexed_count} policy version(s) for ${res.embedding_provider}/${res.embedding_model} (${res.skipped_count} already current, ${res.failed_count} failed).`
+                  );
+                  await loadPolicies();
+                } catch (err) {
+                  setError(err instanceof ApiError ? err.message : "Reindex failed.");
+                }
+              }}
+              className="rounded border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Reindex Active Policies
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRegister((p) => !p)}
+              className="rounded bg-teal-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            >
+              {showRegister ? "Cancel" : "Register Policy"}
+            </button>
+          </div>
         )}
       </div>
+
+      {user?.role === "ADMIN" && providerStatus && (
+        <div className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-600">
+          Embeddings: {providerStatus.embedding_provider} ({providerStatus.embedding_model},{" "}
+          {providerStatus.embedding_dimensions}d) · Answerer: {providerStatus.llm_provider} (
+          {providerStatus.llm_model})
+        </div>
+      )}
 
       {error && (
         <div
@@ -217,6 +252,12 @@ export default function PoliciesPage() {
                 Mode: {answerResult.generation_mode}
               </span>
             </div>
+
+            {answerResult.fallback_reason && (
+              <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">
+                Fallback notice: {answerResult.fallback_reason}
+              </p>
+            )}
 
             <p className="mt-3 text-sm leading-relaxed text-slate-900">{answerResult.answer}</p>
 

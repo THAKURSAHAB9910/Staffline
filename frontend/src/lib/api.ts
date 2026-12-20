@@ -1,14 +1,25 @@
 import type {
+  AnalyticsOverview,
+  AssistantConfirmResponse,
+  AssistantQueryResponse,
+  AssistantToolInfo,
+  AssistantWorkflowType,
   AuditLog,
   CredentialStatus,
   CredentialType,
+  DataContract,
+  DataImportJob,
+  DimStaffHistoryRow,
+  EtlRun,
   LeaveBalance,
   LeaveRequest,
   LeaveType,
   ManagerDashboard,
   NotificationItem,
   PolicyDocument,
+  PolicyProviderStatus,
   PolicyQueryResponse,
+  PolicyReindexResponse,
   PolicySourceType,
   PolicyVersion,
   PolicyVisibilityScope,
@@ -289,6 +300,15 @@ export const api = {
       body: JSON.stringify({ query, top_k }),
     });
   },
+  getPolicyProviderStatus(): Promise<PolicyProviderStatus> {
+    return request<PolicyProviderStatus>("/api/policies/provider-status");
+  },
+  reindexPolicies(force = false): Promise<PolicyReindexResponse> {
+    return request<PolicyReindexResponse>("/api/policies/reindex", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    });
+  },
   listShifts(params?: { status?: ShiftStatus; staff_id?: number }): Promise<Shift[]> {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
@@ -454,5 +474,87 @@ export const api = {
   },
   getManagerDashboard(): Promise<ManagerDashboard> {
     return request<ManagerDashboard>("/api/dashboard/manager");
+  },
+  listAssistantTools(): Promise<AssistantToolInfo[]> {
+    return request<AssistantToolInfo[]>("/api/assistant/tools");
+  },
+  queryAssistant(payload: {
+    workflow: AssistantWorkflowType;
+    query: string;
+  }): Promise<AssistantQueryResponse> {
+    return request<AssistantQueryResponse>("/api/assistant/query", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  confirmAssistantProposal(
+    proposalUid: string,
+    confirmed: boolean
+  ): Promise<AssistantConfirmResponse> {
+    return request<AssistantConfirmResponse>(`/api/assistant/proposals/${proposalUid}/confirm`, {
+      method: "POST",
+      body: JSON.stringify({ confirmed }),
+    });
+  },
+  getAnalyticsOverview(params?: {
+    department?: string;
+    start_date?: string;
+    end_date?: string;
+  }): Promise<AnalyticsOverview> {
+    const qs = new URLSearchParams();
+    if (params?.department) qs.set("department", params.department);
+    if (params?.start_date) qs.set("start_date", params.start_date);
+    if (params?.end_date) qs.set("end_date", params.end_date);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<AnalyticsOverview>(`/api/analytics/overview${suffix}`);
+  },
+  listStaffHistory(department?: string): Promise<DimStaffHistoryRow[]> {
+    const qs = department ? `?department=${encodeURIComponent(department)}` : "";
+    return request<DimStaffHistoryRow[]>(`/api/analytics/history/staff${qs}`);
+  },
+  listDataContracts(): Promise<DataContract[]> {
+    return request<DataContract[]>("/api/data-engineering/contracts");
+  },
+  listImportJobs(): Promise<DataImportJob[]> {
+    return request<DataImportJob[]>("/api/data-engineering/imports");
+  },
+  previewCsvImport(payload: {
+    dataset_type: "STAFF_PROFILES" | "SHIFTS";
+    file: File;
+    idempotency_key?: string;
+  }): Promise<DataImportJob> {
+    const form = new FormData();
+    form.append("dataset_type", payload.dataset_type);
+    if (payload.idempotency_key) form.append("idempotency_key", payload.idempotency_key);
+    form.append("file", payload.file);
+    return request<DataImportJob>("/api/data-engineering/imports/preview", {
+      method: "POST",
+      body: form,
+    });
+  },
+  applyCsvImport(payload: {
+    dataset_type: "STAFF_PROFILES" | "SHIFTS";
+    file: File;
+    idempotency_key?: string;
+    allow_partial?: boolean;
+  }): Promise<DataImportJob> {
+    const form = new FormData();
+    form.append("dataset_type", payload.dataset_type);
+    if (payload.idempotency_key) form.append("idempotency_key", payload.idempotency_key);
+    form.append("allow_partial", payload.allow_partial ? "true" : "false");
+    form.append("file", payload.file);
+    return request<DataImportJob>("/api/data-engineering/imports/apply", {
+      method: "POST",
+      body: form,
+    });
+  },
+  listEtlRuns(): Promise<EtlRun[]> {
+    return request<EtlRun[]>("/api/data-engineering/etl/runs");
+  },
+  triggerEtlRun(payload: { start_date: string; end_date: string }): Promise<EtlRun> {
+    return request<EtlRun>("/api/data-engineering/etl/run", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 };

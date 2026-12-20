@@ -1,0 +1,511 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { AppShell } from "../../components/AppShell";
+import { useAuth } from "../../components/AuthProvider";
+import { ApiError, api } from "../../lib/api";
+import type {
+  AnalyticsOverview,
+  DataImportJob,
+  DimStaffHistoryRow,
+  EtlRun,
+} from "../../lib/types";
+
+function formatRate(val: number | null): string {
+  if (val === null) return "No data";
+  return `${Math.round(val * 100)}%`;
+}
+
+export default function AnalyticsPage() {
+  const { user } = useAuth();
+  const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
+  const [historyRows, setHistoryRows] = useState<DimStaffHistoryRow[]>([]);
+  const [etlRuns, setEtlRuns] = useState<EtlRun[]>([]);
+  const [importJobs, setImportJobs] = useState<DataImportJob[]>([]);
+
+  const [department, setDepartment] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [etlBusy, setEtlBusy] = useState(false);
+  const [etlNotice, setEtlNotice] = useState<string | null>(null);
+
+  const [datasetType, setDatasetType] = useState<"STAFF_PROFILES" | "SHIFTS">("STAFF_PROFILES");
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState("");
+  const [importResult, setImportResult] = useState<DataImportJob | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+
+  const loadAnalytics = useCallback(async () => {
+    if (!user || user.role === "STAFF") {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const params: { department?: string; start_date?: string; end_date?: string } = {};
+      if (user.role === "ADMIN" && department.trim()) params.department = department.trim();
+      if (startDate) params.start_date = startDate;
+      if (endDate) params.end_date = endDate;
+
+      const [ov, hist, runs] = await Promise.all([
+        api.getAnalyticsOverview(params),
+        api.listStaffHistory(user.role === "ADMIN" && department.trim() ? department.trim() : undefined),
+        api.listEtlRuns(),
+      ]);
+      setOverview(ov);
+      setHistoryRows(hist);
+      setEtlRuns(runs);
+      if (!startDate) setStartDate(ov.start_date);
+      if (!endDate) setEndDate(ov.end_date);
+
+      if (user.role === "ADMIN") {
+        const jobs = await api.listImportJobs();
+        setImportJobs(jobs);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to load workforce analytics.");
+    } finally {
+      setLoading(false);
+    }
+  }, [user, department, startDate, endDate]);
+
+  useEffect(() => {
+    loadAnalytics();
+  }, [loadAnalytics]);
+
+  async function handleRunEtl() {
+    if (!startDate || !endDate || etlBusy) return;
+    setEtlBusy(true);
+    setEtlNotice(null);
+    setError(null);
+    try {
+      const run = await api.triggerEtlRun({ start_date: startDate, end_date: endDate });
+      setEtlNotice(`ETL run ${run.run_uid.slice(0, 8)} finished with status ${run.status} (${run.rows_loaded} snapshots).`);
+      await loadAnalytics();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to execute ETL.");
+    } finally {
+      setEtlBusy(false);
+    }
+  }
+
+  async function handleImport(mode: "preview" | "apply") {
+    if (!csvFile || importBusy) return;
+    setImportBusy(true);
+    setError(null);
+    try {
+      const job =
+        mode === "preview"
+          ? await api.previewCsvImport({
+              dataset_type: datasetType,
+              file: csvFile,
+              idempotency_key: idempotencyKey.trim() || undefined,
+            })
+          : await api.applyCsvImport({
+              dataset_type: datasetType,
+              file: csvFile,
+              idempotency_key: idempotencyKey.trim() || undefined,
+            });
+      setImportResult(job);
+      await loadAnalytics();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "CSV import failed.");
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  if (user?.role === "STAFF") {
+    return (
+      <AppShell>
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">
+          Workforce analytics and department reporting are restricted to managers and administrators.
+        </div>
+      </AppShell>
+    );
+  }
+
+  const maxHours = overview?.daily_series.reduce(
+    (m, pt) => Math.max(m, pt.scheduled_hours, pt.recorded_hours),
+    1
+  ) ?? 1;
+
+  return (
+    <AppShell>
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900">
+              Workforce Analytics & Data Engineering
+            </h1>
+            <p className="text-sm text-slate-600">
+              Department-scoped analytical snapshots (ETL), live operational counts, and SCD Type 2
+              staff dimension history.
+            </p>
+          </div>
+          {overview && (
+            <div className="rounded border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+              <div>
+                Data freshness:{" "}
+                <strong className="text-slate-900">
+                  {overview.last_etl_run_at
+                    ? new Date(overview.last_etl_run_at).toLocaleString()
+                    : "No ETL runs recorded"}
+                </strong>
+              </div>
+              <div>
+                ETL status:{" "}
+                <strong className="text-slate-900">{overview.last_etl_status ?? "N/A"}</strong>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            loadAnalytics();
+          }}
+          className="flex flex-wrap items-end gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+        >
+          {user?.role === "ADMIN" ? (
+            <div>
+              <label htmlFor="analytics-dept" className="block text-xs font-medium text-slate-700">
+                Department (optional)
+              </label>
+              <input
+                id="analytics-dept"
+                type="text"
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                placeholder="All departments"
+                className="mt-1 rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+              />
+            </div>
+          ) : (
+            <div>
+              <span className="block text-xs font-medium text-slate-700">Department Scope</span>
+              <span className="mt-1 inline-block rounded bg-slate-100 px-3 py-1.5 text-sm font-medium text-slate-800">
+                {user?.department}
+              </span>
+            </div>
+          )}
+          <div>
+            <label htmlFor="analytics-start" className="block text-xs font-medium text-slate-700">
+              Start Date
+            </label>
+            <input
+              id="analytics-start"
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="mt-1 rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor="analytics-end" className="block text-xs font-medium text-slate-700">
+              End Date
+            </label>
+            <input
+              id="analytics-end"
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="mt-1 rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="rounded bg-teal-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+          >
+            Apply Filters
+          </button>
+          {user?.role === "ADMIN" && (
+            <button
+              type="button"
+              disabled={etlBusy || !startDate || !endDate}
+              onClick={handleRunEtl}
+              className="rounded border border-teal-700 bg-white px-4 py-1.5 text-sm font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+            >
+              {etlBusy ? "Running ETL..." : "Run Workforce ETL"}
+            </button>
+          )}
+        </form>
+
+        {etlNotice && (
+          <div role="status" className="rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+            {etlNotice}
+          </div>
+        )}
+
+        {error && (
+          <div role="alert" className="rounded border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+            {error}
+          </div>
+        )}
+
+        {loading || !overview ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            Loading workforce analytics...
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="text-xs font-medium uppercase text-slate-500">
+                  Live Operational: Active Staff
+                </div>
+                <div className="mt-1 text-2xl font-semibold text-slate-900">
+                  {overview.live_active_staff_count}
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Pending approvals (live): {overview.live_pending_approvals_count}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="text-xs font-medium uppercase text-slate-500">
+                  Leave Entitlements (Current Year)
+                </div>
+                <div className="mt-1 text-2xl font-semibold text-slate-900">
+                  {overview.configured_entitlements_count} configured
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Unconfigured staff: {overview.unconfigured_entitlement_staff_count}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="text-xs font-medium uppercase text-slate-500">
+                  ETL: Scheduled vs Recorded Hours
+                </div>
+                <div className="mt-1 text-2xl font-semibold text-slate-900">
+                  {overview.total_scheduled_hours}h / {overview.total_recorded_hours}h
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Overtime indicator: {overview.total_overtime_indicator_hours}h (non-payroll)
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="text-xs font-medium uppercase text-slate-500">
+                  ETL: Coverage & Readiness
+                </div>
+                <div className="mt-1 text-2xl font-semibold text-slate-900">
+                  {formatRate(overview.shift_coverage_rate)} /{" "}
+                  {formatRate(overview.credential_readiness_rate)}
+                </div>
+                <div className="mt-1 text-xs text-slate-500">
+                  Avg approval turnaround:{" "}
+                  {overview.avg_approval_turnaround_hours !== null
+                    ? `${overview.avg_approval_turnaround_hours}h`
+                    : "No data"}
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="text-base font-semibold text-slate-900">
+                Historical Daily Trend (Scheduled vs Recorded Hours)
+              </h2>
+              {!overview.has_historical_data ? (
+                <p className="mt-3 text-sm text-slate-500">
+                  No historical ETL snapshots found for this date window. Run Workforce ETL to
+                  populate daily snapshots.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-2">
+                  {overview.daily_series.map((pt) => (
+                    <div
+                      key={`${pt.snapshot_date}-${pt.department}`}
+                      className="grid grid-cols-12 items-center gap-2 text-xs"
+                    >
+                      <div className="col-span-3 font-mono text-slate-700">
+                        {pt.snapshot_date} · {pt.department}
+                      </div>
+                      <div className="col-span-7 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="h-2.5 rounded bg-teal-600"
+                            style={{ width: `${Math.min(100, (pt.scheduled_hours / maxHours) * 100)}%` }}
+                          />
+                          <span className="text-slate-600">{pt.scheduled_hours}h sched</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="h-2.5 rounded bg-slate-600"
+                            style={{ width: `${Math.min(100, (pt.recorded_hours / maxHours) * 100)}%` }}
+                          />
+                          <span className="text-slate-600">{pt.recorded_hours}h rec</span>
+                        </div>
+                      </div>
+                      <div className="col-span-2 text-right text-slate-600">
+                        {pt.ready_staff_count}/{pt.active_staff_count} ready
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="text-base font-semibold text-slate-900">Metric Definitions</h2>
+              <dl className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
+                {Object.entries(overview.metric_definitions).map(([k, desc]) => (
+                  <div key={k} className="rounded border border-slate-100 bg-slate-50 p-3">
+                    <dt className="font-mono font-semibold text-slate-800">{k}</dt>
+                    <dd className="mt-1 text-slate-600">{desc}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+
+            {user?.role === "ADMIN" && (
+              <section className="grid gap-6 lg:grid-cols-2">
+                <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Controlled CSV Data Ingestion
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Preview validates against Pydantic data contracts before applying changes.
+                  </p>
+                  <div className="mt-4 space-y-3">
+                    <div>
+                      <label htmlFor="csv-dataset" className="block text-xs font-medium text-slate-700">
+                        Dataset Contract
+                      </label>
+                      <select
+                        id="csv-dataset"
+                        value={datasetType}
+                        onChange={(e) =>
+                          setDatasetType(e.target.value as "STAFF_PROFILES" | "SHIFTS")
+                        }
+                        className="mt-1 block w-full rounded border border-slate-300 px-3 py-1.5 text-sm"
+                      >
+                        <option value="STAFF_PROFILES">Staff Profiles (STAFF_PROFILES)</option>
+                        <option value="SHIFTS">Scheduled Shifts (SHIFTS)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="csv-idem" className="block text-xs font-medium text-slate-700">
+                        Idempotency Key (optional)
+                      </label>
+                      <input
+                        id="csv-idem"
+                        type="text"
+                        value={idempotencyKey}
+                        onChange={(e) => setIdempotencyKey(e.target.value)}
+                        placeholder="e.g. import-2026-12-batch-1"
+                        className="mt-1 block w-full rounded border border-slate-300 px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="csv-file" className="block text-xs font-medium text-slate-700">
+                        CSV File
+                      </label>
+                      <input
+                        id="csv-file"
+                        type="file"
+                        accept=".csv,text/csv"
+                        onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)}
+                        className="mt-1 block w-full text-xs text-slate-600"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={!csvFile || importBusy}
+                        onClick={() => handleImport("preview")}
+                        className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Preview Import
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!csvFile || importBusy}
+                        onClick={() => handleImport("apply")}
+                        className="rounded bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                      >
+                        Apply Import
+                      </button>
+                    </div>
+                  </div>
+                  {importResult && (
+                    <div className="mt-4 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
+                      <div className="font-semibold text-slate-800">
+                        {importResult.status} · {importResult.valid_rows} valid /{" "}
+                        {importResult.invalid_rows} invalid / {importResult.inserted_rows} inserted
+                      </div>
+                      {importResult.errors.length > 0 && (
+                        <ul className="mt-2 list-disc pl-4 text-rose-700">
+                          {importResult.errors.slice(0, 5).map((e, i) => (
+                            <li key={i}>
+                              Row {e.row}: {e.error}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                  {importJobs.length > 0 && (
+                    <div className="mt-4 text-xs text-slate-600">
+                      Recent imports: {importJobs.slice(0, 3).map((j) => `${j.filename} (${j.status})`).join(", ")}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Recent ETL Runs & SCD2 Dimension History
+                  </h2>
+                  <div className="mt-3 space-y-2 text-xs">
+                    {etlRuns.slice(0, 4).map((r) => (
+                      <div
+                        key={r.run_uid}
+                        className="flex items-center justify-between rounded border border-slate-100 bg-slate-50 p-2"
+                      >
+                        <span className="font-mono">{r.run_uid.slice(0, 8)}</span>
+                        <span>
+                          {r.start_date} → {r.end_date}
+                        </span>
+                        <span className="font-semibold">{r.status}</span>
+                        <span>{r.rows_loaded} rows</span>
+                      </div>
+                    ))}
+                  </div>
+                  <h3 className="mt-4 text-xs font-semibold uppercase text-slate-500">
+                    SCD Type 2 Staff History ({historyRows.length} records)
+                  </h3>
+                  <div className="mt-2 max-h-48 overflow-y-auto text-xs">
+                    <table className="w-full text-left">
+                      <thead className="border-b border-slate-200 text-slate-500">
+                        <tr>
+                          <th className="py-1">Code</th>
+                          <th className="py-1">Dept</th>
+                          <th className="py-1">Role</th>
+                          <th className="py-1">Current</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {historyRows.slice(0, 15).map((h) => (
+                          <tr key={h.history_id} className="border-b border-slate-100">
+                            <td className="py-1 font-mono">{h.staff_code}</td>
+                            <td className="py-1">{h.department}</td>
+                            <td className="py-1">{h.job_role}</td>
+                            <td className="py-1">{h.is_current ? "Yes" : "Historical"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+}

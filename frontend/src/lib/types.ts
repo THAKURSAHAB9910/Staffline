@@ -126,6 +126,9 @@ export interface PolicyVersion {
   source_document_original_name: string | null;
   source_document_content_type: string | null;
   source_document_size_bytes: number | null;
+  embedding_provider?: string | null;
+  embedding_model?: string | null;
+  embedding_dimensions?: number | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -165,11 +168,31 @@ export interface PolicyCitation {
 
 export interface PolicyQueryResponse {
   query: string;
-  status: "ANSWERED" | "INSUFFICIENT_EVIDENCE";
+  status: "ANSWERED" | "INSUFFICIENT_EVIDENCE" | "CONFLICTING_EVIDENCE";
   generation_mode: string;
+  fallback_reason?: string | null;
   answer: string;
   citations: PolicyCitation[];
   injection_filtered_count: number;
+}
+
+export interface PolicyProviderStatus {
+  embedding_provider: string;
+  embedding_model: string;
+  embedding_dimensions: number;
+  llm_provider: string;
+  llm_model: string;
+  llm_configured: boolean;
+}
+
+export interface PolicyReindexResponse {
+  embedding_provider: string;
+  embedding_model: string;
+  embedding_dimensions: number;
+  reindexed_count: number;
+  skipped_count: number;
+  failed_count: number;
+  failed_version_ids: number[];
 }
 
 export type ShiftStatus = "SCHEDULED" | "COMPLETED" | "CANCELLED";
@@ -324,4 +347,167 @@ export interface ManagerDashboard {
   unread_notifications_count: number;
   historical_approved_leaves_count: number;
   historical_approved_timesheets_count: number;
+}
+
+export type AssistantWorkflowType =
+  | "policy_assistant"
+  | "staff_self_service"
+  | "manager_decision_support"
+  | "workforce_operations";
+
+export interface AssistantToolInfo {
+  name: string;
+  description: string;
+  authorized: boolean;
+}
+
+export interface AssistantToolExecution {
+  tool_name: string;
+  status: "OK" | "DENIED" | "ERROR";
+  summary: string;
+  data: Record<string, unknown>;
+}
+
+export interface AssistantProposal {
+  proposal_uid: string;
+  action_type: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: string;
+}
+
+export interface AssistantCitation {
+  document_id?: number;
+  document_code?: string;
+  document_title?: string;
+  version_number?: number;
+  page_number?: number | null;
+  section_title?: string | null;
+  chunk_id?: number;
+  excerpt?: string;
+  score?: number;
+}
+
+export interface AssistantQueryResponse {
+  workflow: AssistantWorkflowType;
+  status: "ANSWERED" | "INSUFFICIENT_EVIDENCE" | "CONFLICTING_EVIDENCE";
+  generation_mode: string;
+  fallback_reason: string | null;
+  answer: string;
+  tools_executed: AssistantToolExecution[];
+  citations: AssistantCitation[];
+  proposed_action: AssistantProposal | null;
+}
+
+export interface AssistantConfirmResponse {
+  proposal_uid: string;
+  status: string;
+  result: Record<string, unknown>;
+}
+
+export interface DataContract {
+  dataset_type: string;
+  version: string;
+  required_fields: string[];
+  optional_fields: string[];
+  uniqueness: string[];
+  valid_statuses: string[];
+  compatibility_rule: string;
+}
+
+export interface DataImportError {
+  row: number;
+  error: string;
+}
+
+export interface DataImportJob {
+  import_uid: string;
+  dataset_type: string;
+  idempotency_key: string | null;
+  source_checksum: string;
+  filename: string;
+  status: string;
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows: number;
+  inserted_rows: number;
+  skipped_duplicates: number;
+  created_at: string;
+  applied_at: string | null;
+  errors: DataImportError[];
+}
+
+export interface EtlRun {
+  run_uid: string;
+  trigger_type: string;
+  status: string;
+  start_date: string;
+  end_date: string;
+  source_records_extracted: number;
+  rows_loaded: number;
+  failed_departments_count: number;
+  error_summary: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface AnalyticsDailyPoint {
+  snapshot_date: string;
+  department: string;
+  active_staff_count: number;
+  scheduled_shifts_count: number;
+  covered_shifts_count: number;
+  scheduled_hours: number;
+  recorded_hours: number;
+  overtime_indicator_hours: number;
+  approved_leave_requests_count: number;
+  pending_approvals_count: number;
+  verified_credentials_count: number;
+  ready_staff_count: number;
+  avg_approval_turnaround_hours: number | null;
+}
+
+export interface AnalyticsMetricDefinitions {
+  scheduled_hours: string;
+  recorded_hours: string;
+  overtime_indicator_hours: string;
+  shift_coverage_rate: string;
+  credential_readiness_rate: string;
+  avg_approval_turnaround_hours: string;
+}
+
+export interface AnalyticsOverview {
+  scope_department: string | null;
+  start_date: string;
+  end_date: string;
+  has_historical_data: boolean;
+  last_etl_run_at: string | null;
+  last_etl_status: string | null;
+  live_active_staff_count: number;
+  live_pending_approvals_count: number;
+  configured_entitlements_count: number;
+  unconfigured_entitlement_staff_count: number;
+  total_scheduled_hours: number;
+  total_recorded_hours: number;
+  total_overtime_indicator_hours: number;
+  shift_coverage_rate: number | null;
+  credential_readiness_rate: number | null;
+  avg_approval_turnaround_hours: number | null;
+  daily_series: AnalyticsDailyPoint[];
+  metric_definitions: AnalyticsMetricDefinitions;
+}
+
+export interface DimStaffHistoryRow {
+  history_id: number;
+  staff_id: number;
+  staff_code: string;
+  full_name: string;
+  work_email: string;
+  department: string;
+  job_role: string;
+  employment_status: string;
+  role: string;
+  effective_from: string;
+  effective_to: string | null;
+  is_current: boolean;
 }

@@ -5,10 +5,11 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import StaffProfile, StaffRole
-from app.schemas import StaffCreate, StaffReadinessOut, StaffSummary
+from app.schemas import StaffCreate, StaffReadinessOut, StaffSummary, StaffUpdate
 from app.security import assert_can_view_staff, get_current_user, hash_password, require_roles
 from app.services.audit import record_audit_event
 from app.services.readiness import compute_staff_readiness
+from app.services.scd2 import sync_staff_scd2
 
 router = APIRouter(prefix="/api/staff", tags=["Staff"])
 
@@ -67,6 +68,7 @@ def create_staff(
             detail="A staff profile with this staff_code or work_email already exists.",
         ) from exc
 
+    sync_staff_scd2(db, staff)
     record_audit_event(
         db,
         actor=current_user,
@@ -109,3 +111,49 @@ def get_staff_readiness(
         )
     assert_can_view_staff(current_user, target)
     return compute_staff_readiness(db, target)
+
+
+@router.patch("/{staff_id}", response_model=StaffSummary)
+def update_staff_profile(
+    staff_id: int,
+    payload: StaffUpdate,
+    current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> StaffSummary:
+    target = db.get(StaffProfile, staff_id)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found."
+        )
+    changes: dict[str, str] = {}
+    if payload.department is not None and payload.department.strip() != target.department:
+        target.department = payload.department.strip()
+        changes["department"] = target.department
+    if payload.job_role is not None and payload.job_role.strip() != target.job_role:
+        target.job_role = payload.job_role.strip()
+        changes["job_role"] = target.job_role
+    if (
+        payload.employment_status is not None
+        and payload.employment_status != target.employment_status
+    ):
+        target.employment_status = payload.employment_status
+        changes["employment_status"] = target.employment_status.value
+    if payload.role is not None and payload.role != target.role:
+        target.role = payload.role
+        changes["role"] = target.role.value
+
+    if changes:
+        db.flush()
+        sync_staff_scd2(db, target)
+        record_audit_event(
+            db,
+            actor=current_user,
+            action="STAFF_UPDATED",
+            entity_type="staff_profile",
+            entity_id=target.id,
+            summary=f"Updated staff profile {target.staff_code} ({', '.join(changes.keys())}).",
+            details=changes,
+        )
+        db.commit()
+        db.refresh(target)
+    return StaffSummary.model_validate(target)
