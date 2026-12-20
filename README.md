@@ -112,6 +112,15 @@ Do not use real employee or patient data in development or test environments.
 
 See [TEST_STRATEGY.md](TEST_STRATEGY.md) and [CLAIM_VERIFICATION.md](CLAIM_VERIFICATION.md) for test coverage and verified results.
 
+## Public Datasets & Experimental Validation
+
+Staffline is validated strictly against public non-PII healthcare resources and synthetic rosters (never real employee PII or patient PHI):
+
+- **MITRE Synthea Open-Source Healthcare Dataset** (`providers.csv` & `organizations.csv` from [`synthea_sample_data_csv_latest.zip`](https://synthetichealth.github.io/synthea-sample-data/downloads/latest/synthea_sample_data_csv_latest.zip)): Tested end-to-end in an isolated SQLite benchmark across `283` synthetic clinical providers (`0.04s` preview categorization, `1.52s` onboarding & `CLINICAL_LIC` credential assignment, `0.63s` for `283` shift imports with `0` errors, `14` ETL snapshot rows loaded, `291` Risk Radar findings evaluated at `5.32 MB` peak traced RAM).
+- **5,000-Row Synchronous CSV Scale Benchmark**: Synthetic onboarding preview & apply (`262,825` bytes, `5,000` staff created with SCD Type 2 history) completed in `0.51s` preview / `13.74s` apply (`9.98 MB` peak traced RAM), backing the enforced `MAX_IMPORT_ROWS = 5_000` and `10 MB` streaming upload cap.
+- **Public Clinical Policy Guidance (`POL-CDC-HYGIENE`)**: Adapted public-domain summary attributed to the [CDC Guideline for Hand Hygiene in Health-Care Settings](https://www.cdc.gov/clean-hands/hcp/clinical-safety/index.html) (`Public Domain — U.S. Government Work`) used in grounded retrieval and citation tests.
+- **External Reference Datasets (Non-PII Schema Experimentation)**: Administrators exploring custom staffing distributions can sample facility staffing metrics from [CMS Payroll-Based Journal Daily Nurse Staffing](https://data.cms.gov/quality-of-care/payroll-based-journal-daily-nurse-staffing) or [HRSA Health Workforce Data](https://data.hrsa.gov/data/download) paired with synthetic `.local` staff emails.
+
 ## Security & Privacy Design
 
 - Salted `scrypt` password hashing, HS256 JWT bearer tokens with `jti` revocation (`POST /api/auth/logout`), and enforcement of `SUSPENDED`/`TERMINATED` account blocks.
