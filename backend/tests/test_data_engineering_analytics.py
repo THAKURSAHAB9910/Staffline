@@ -6,10 +6,13 @@ from sqlalchemy import select
 from app.models import (
     AnalyticsDepartmentDaily,
     AuditLog,
+    CredentialStatus,
+    CredentialType,
     DimStaffHistory,
     EtlRunStatus,
     Shift,
     ShiftStatus,
+    StaffCredential,
     StaffProfile,
     Timesheet,
     TimesheetStatus,
@@ -28,7 +31,11 @@ def test_data_contracts_and_csv_import_lifecycle(client: TestClient, db, actors)
 
     contracts = client.get("/api/data-engineering/contracts", headers=auth_headers(admin))
     assert contracts.status_code == 200
-    assert {c["dataset_type"] for c in contracts.json()} == {"STAFF_PROFILES", "SHIFTS"}
+    assert {c["dataset_type"] for c in contracts.json()} == {
+        "STAFF_PROFILES",
+        "SHIFTS",
+        "GOOGLE_FORM_SUBMISSIONS",
+    }
 
     # Direct Pydantic contract checks
     valid_staff = StaffImportRowContract(
@@ -292,3 +299,99 @@ def test_etl_partial_failure_recovery_and_analytics_rbac(client: TestClient, db,
     assert ov["total_overtime_indicator_hours"] == 2.0
     assert ov["avg_approval_turnaround_hours"] is None  # missing data != 0
     assert ov["last_etl_status"] == "COMPLETED"
+
+
+def test_google_form_csv_categorization_auto_assignment_and_manual_overrides(
+    client: TestClient, db, actors
+):
+    admin = actors["admin"]
+    staff_ed1 = actors["staff_ed1"]
+
+    # Create 2 required credential types, give staff_ed1 only one of them
+    ct1 = CredentialType(
+        code="GF_BLS",
+        name="GF BLS",
+        category="Clinical",
+        description="Basic Life Support",
+        requires_verification=True,
+        is_required_for_readiness=True,
+        validity_period_days=365,
+        requires_expiry_date=True,
+        is_active=True,
+    )
+    ct2 = CredentialType(
+        code="GF_HIPAA",
+        name="GF HIPAA",
+        category="Compliance",
+        description="HIPAA Privacy",
+        requires_verification=True,
+        is_required_for_readiness=True,
+        validity_period_days=365,
+        requires_expiry_date=True,
+        is_active=True,
+    )
+    db.add_all([ct1, ct2])
+    db.flush()
+    db.add(
+        StaffCredential(
+            staff_id=staff_ed1.id,
+            credential_type_id=ct1.id,
+            issue_date=date.today(),
+            expiry_date=date.today() + timedelta(days=365),
+            verification_status=CredentialStatus.VERIFIED,
+        )
+    )
+    db.commit()
+
+    gform_csv = (
+        "Timestamp,Email Address,Full Name,Department,Role,Credential,Notes\n"
+        "2026-12-20 10:00:00,applicant.new@test.local,New Form Applicant,Emergency,Registered Nurse,,Applied via Google Form\n"
+        f"2026-12-20 10:05:00,{staff_ed1.work_email},{staff_ed1.full_name},Emergency,Registered Nurse,,Missing HIPAA\n"
+        "2026-12-20 10:10:00,,Missing Email,Emergency,Nurse,,Invalid\n"
+    ).encode()
+
+    prev = client.post(
+        "/api/data-engineering/forms/preview",
+        headers=auth_headers(admin),
+        files={"file": ("responses.csv", gform_csv, "text/csv")},
+    )
+    assert prev.status_code == 200
+    p_data = prev.json()
+    assert p_data["category_summary"]["NEW_APPLICANT_ONBOARDING"] == 1
+    assert p_data["category_summary"]["EXISTING_STAFF_CREDENTIAL_ASSIGNMENT"] == 1
+    assert p_data["category_summary"]["INVALID"] == 1
+
+    new_row = p_data["rows"][0]
+    assert new_row["category"] == "NEW_APPLICANT_ONBOARDING"
+    assert set(new_row["assigned_credentials"]) >= {"GF_BLS", "GF_HIPAA"}
+
+    existing_row = p_data["rows"][1]
+    assert existing_row["category"] == "EXISTING_STAFF_CREDENTIAL_ASSIGNMENT"
+    # Existing staff already has GF_BLS verified, so only non-existing GF_HIPAA is auto-assigned
+    assert "GF_BLS" not in existing_row["assigned_credentials"]
+    assert "GF_HIPAA" in existing_row["assigned_credentials"]
+
+    # Apply with manual override on row 2 (assign department ICU manually)
+    import json
+
+    applied = client.post(
+        "/api/data-engineering/forms/apply",
+        headers=auth_headers(admin),
+        data={
+            "overrides_json": json.dumps(
+                [{"row_number": 2, "department": "ICU", "job_role": "ICU Nurse"}]
+            )
+        },
+        files={"file": ("responses.csv", gform_csv, "text/csv")},
+    )
+    assert applied.status_code == 200
+    a_data = applied.json()
+    assert a_data["new_staff_created"] == 1
+    assert a_data["credentials_assigned"] >= 3
+
+    created_staff = db.scalar(
+        select(StaffProfile).where(StaffProfile.work_email == "applicant.new@test.local")
+    )
+    assert created_staff is not None
+    assert created_staff.department == "ICU"  # manual override applied
+    assert created_staff.job_role == "ICU Nurse"

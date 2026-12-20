@@ -12,12 +12,16 @@ from app.schemas import (
     DataImportJobOut,
     EtlRunOut,
     EtlRunRequest,
+    GoogleFormApplyOut,
+    GoogleFormPreviewOut,
 )
 from app.security import require_roles
 from app.services.data_engineering import (
     DATA_CONTRACTS,
     apply_csv_import,
+    apply_google_form_csv,
     preview_csv_import,
+    preview_google_form_csv,
     run_workforce_etl,
 )
 
@@ -140,3 +144,63 @@ def trigger_etl_run(
         simulate_failure_department=payload.simulate_failure_department,
     )
     return EtlRunOut.model_validate(run)
+
+
+@router.post("/forms/preview", response_model=GoogleFormPreviewOut)
+async def preview_google_form_import(
+    idempotency_key: str | None = Form(default=None),
+    file: UploadFile = File(...),
+    current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> GoogleFormPreviewOut:
+    raw_bytes = await file.read()
+    if len(raw_bytes) > MAX_CSV_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="CSV file exceeds 2 MB limit.",
+        )
+    res = preview_google_form_csv(
+        db,
+        actor=current_user,
+        filename=file.filename or "google_form.csv",
+        raw_bytes=raw_bytes,
+        idempotency_key=idempotency_key.strip() if idempotency_key else None,
+    )
+    return GoogleFormPreviewOut.model_validate(res)
+
+
+@router.post("/forms/apply", response_model=GoogleFormApplyOut)
+async def apply_google_form_import(
+    idempotency_key: str | None = Form(default=None),
+    overrides_json: str | None = Form(default=None),
+    file: UploadFile = File(...),
+    current_user: StaffProfile = Depends(require_roles(StaffRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> GoogleFormApplyOut:
+    raw_bytes = await file.read()
+    if len(raw_bytes) > MAX_CSV_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="CSV file exceeds 2 MB limit.",
+        )
+    parsed_overrides: list[dict] | None = None
+    if overrides_json:
+        try:
+            loaded = json.loads(overrides_json)
+            if not isinstance(loaded, list):
+                raise ValueError("overrides_json must be a JSON array.")
+            parsed_overrides = loaded
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid overrides_json: {exc}",
+            ) from exc
+    res = apply_google_form_csv(
+        db,
+        actor=current_user,
+        filename=file.filename or "google_form.csv",
+        raw_bytes=raw_bytes,
+        overrides=parsed_overrides,
+        idempotency_key=idempotency_key.strip() if idempotency_key else None,
+    )
+    return GoogleFormApplyOut.model_validate(res)

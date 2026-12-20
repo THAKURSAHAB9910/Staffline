@@ -11,6 +11,8 @@ import type {
   DataImportJob,
   DimStaffHistoryRow,
   EtlRun,
+  GoogleFormApplyResult,
+  GoogleFormPreview,
   LeaveBalance,
   LeaveRequest,
   LeaveType,
@@ -555,6 +557,39 @@ export const api = {
     return request<EtlRun>("/api/data-engineering/etl/run", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+  },
+  previewGoogleFormCsv(payload: {
+    file: File;
+    idempotency_key?: string;
+  }): Promise<GoogleFormPreview> {
+    const form = new FormData();
+    if (payload.idempotency_key) form.append("idempotency_key", payload.idempotency_key);
+    form.append("file", payload.file);
+    return request<GoogleFormPreview>("/api/data-engineering/forms/preview", {
+      method: "POST",
+      body: form,
+    });
+  },
+  applyGoogleFormCsv(payload: {
+    file: File;
+    overrides?: Array<{
+      row_number: number;
+      category?: string;
+      department?: string;
+      job_role?: string;
+      assigned_credentials?: string[];
+      skip?: boolean;
+    }>;
+    idempotency_key?: string;
+  }): Promise<GoogleFormApplyResult> {
+    const form = new FormData();
+    if (payload.idempotency_key) form.append("idempotency_key", payload.idempotency_key);
+    if (payload.overrides) form.append("overrides_json", JSON.stringify(payload.overrides));
+    form.append("file", payload.file);
+    return request<GoogleFormApplyResult>("/api/data-engineering/forms/apply", {
+      method: "POST",
+      body: form,
     });
   },
 };

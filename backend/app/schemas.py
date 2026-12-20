@@ -765,3 +765,41 @@ class AnalyticsOverviewOut(BaseModel):
     avg_approval_turnaround_hours: float | None
     daily_series: list[AnalyticsDailyPointOut]
     metric_definitions: AnalyticsMetricDefinitionsOut
+
+
+class GoogleFormPreviewRowOut(BaseModel):
+    row_number: int
+    work_email: str
+    full_name: str
+    staff_code: str
+    department: str
+    job_role: str
+    category: str
+    existing_staff_id: int | None = None
+    assigned_credentials: list[str] = []
+    notes: str | None = None
+    valid: bool = True
+    error: str | None = None
+
+
+class GoogleFormPreviewOut(BaseModel):
+    import_uid: str
+    filename: str
+    status: str
+    total_rows: int
+    valid_rows: int
+    invalid_rows: int
+    category_summary: dict[str, int]
+    available_credential_codes: list[str]
+    rows: list[GoogleFormPreviewRowOut]
+
+
+class GoogleFormApplyOut(BaseModel):
+    import_uid: str
+    status: str
+    total_rows: int
+    new_staff_created: int
+    existing_staff_updated: int
+    credentials_assigned: int
+    skipped_rows: int
+    category_summary: dict[str, int]

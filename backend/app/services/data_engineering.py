@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     AnalyticsDepartmentDaily,
     CredentialStatus,
+    CredentialType,
     DataImportDataset,
     DataImportJob,
     DataImportStatus,
@@ -114,6 +115,27 @@ DATA_CONTRACTS: list[dict[str, Any]] = [
         "uniqueness": ["(staff_code, start_at, end_at) with non-overlapping active shifts"],
         "valid_statuses": [s.value for s in ShiftStatus],
         "compatibility_rule": "ISO-8601 timestamps required; referential integrity requires active staff_code in staff_profiles.",
+    },
+    {
+        "dataset_type": DataImportDataset.GOOGLE_FORM_SUBMISSIONS.value,
+        "version": "1.0",
+        "required_fields": [
+            "Email Address / work_email",
+            "Full Name / full_name",
+            "Department",
+            "Job Role / Role",
+        ],
+        "optional_fields": ["Timestamp", "Staff Code", "Credential / Task", "Notes"],
+        "uniqueness": [
+            "work_email / staff_code matched against staff_profiles; auto-categorized into new vs existing"
+        ],
+        "valid_statuses": [
+            "NEW_APPLICANT_ONBOARDING",
+            "EXISTING_STAFF_CREDENTIAL_ASSIGNMENT",
+            "EXISTING_STAFF_PROFILE_UPDATE",
+            "NO_ACTION_ALREADY_UP_TO_DATE",
+        ],
+        "compatibility_rule": "Supports Google Forms CSV header aliases; automatically assigns non-existing required credentials and allows manual overrides before apply.",
     },
 ]
 
@@ -701,3 +723,426 @@ def run_workforce_etl(
     db.commit()
     db.refresh(run)
     return run
+
+
+_GFORM_ALIASES: dict[str, tuple[str, ...]] = {
+    "work_email": ("work_email", "email address", "email", "work email", "e-mail"),
+    "full_name": ("full_name", "full name", "name", "applicant name", "staff name"),
+    "staff_code": ("staff_code", "staff code", "employee id", "employee code"),
+    "department": ("department", "unit", "team", "ward"),
+    "job_role": ("job_role", "job role", "role", "position", "title"),
+    "credential_code": (
+        "credential_code",
+        "credential",
+        "credentials",
+        "certification",
+        "task",
+        "requested credential",
+    ),
+    "notes": ("notes", "comments", "reason", "details"),
+}
+
+
+def _extract_gform_field(row: dict[str, str], field: str) -> str:
+    lowered = {k.strip().lower(): (v.strip() if v is not None else "") for k, v in row.items() if k}
+    for alias in _GFORM_ALIASES.get(field, (field,)):
+        if alias in lowered and lowered[alias]:
+            return lowered[alias]
+    return ""
+
+
+def _build_google_form_preview_rows(
+    db: Session,
+    raw_rows: list[dict[str, str]],
+) -> tuple[list[dict[str, Any]], dict[str, int], list[str]]:
+    cred_types = list(
+        db.scalars(
+            select(CredentialType)
+            .where(CredentialType.is_active.is_(True))
+            .order_by(CredentialType.code.asc())
+        ).all()
+    )
+    cred_by_code = {c.code.upper(): c for c in cred_types}
+    cred_by_name = {c.name.lower(): c for c in cred_types}
+    required_codes = [c.code for c in cred_types if c.is_required_for_readiness]
+    available_codes = [c.code for c in cred_types]
+
+    existing_staff = list(db.scalars(select(StaffProfile)).all())
+    by_email = {s.work_email.lower(): s for s in existing_staff}
+    by_code = {s.staff_code.upper(): s for s in existing_staff}
+
+    active_creds_by_staff: dict[int, set[str]] = {}
+    for sc in db.scalars(
+        select(StaffCredential).where(
+            StaffCredential.verification_status.in_(
+                [
+                    CredentialStatus.PENDING,
+                    CredentialStatus.UNDER_REVIEW,
+                    CredentialStatus.VERIFIED,
+                ]
+            )
+        )
+    ).all():
+        ct = next((c for c in cred_types if c.id == sc.credential_type_id), None)
+        if ct:
+            active_creds_by_staff.setdefault(sc.staff_id, set()).add(ct.code)
+
+    category_counts: dict[str, int] = {
+        "NEW_APPLICANT_ONBOARDING": 0,
+        "EXISTING_STAFF_CREDENTIAL_ASSIGNMENT": 0,
+        "EXISTING_STAFF_PROFILE_UPDATE": 0,
+        "NO_ACTION_ALREADY_UP_TO_DATE": 0,
+        "INVALID": 0,
+    }
+    parsed_rows: list[dict[str, Any]] = []
+    seen_emails_new: set[str] = set()
+    next_seq = len(existing_staff) + 1
+
+    for idx, raw in enumerate(raw_rows, start=2):
+        email = _extract_gform_field(raw, "work_email").lower()
+        full_name = _extract_gform_field(raw, "full_name")
+        staff_code = _extract_gform_field(raw, "staff_code").upper()
+        department = _extract_gform_field(raw, "department") or "Emergency"
+        job_role = _extract_gform_field(raw, "job_role") or "Clinical Staff"
+        raw_cred = _extract_gform_field(raw, "credential_code")
+        notes = _extract_gform_field(raw, "notes") or None
+
+        if not email or "@" not in email or not full_name:
+            category_counts["INVALID"] += 1
+            parsed_rows.append(
+                {
+                    "row_number": idx,
+                    "work_email": email,
+                    "full_name": full_name,
+                    "staff_code": staff_code,
+                    "department": department,
+                    "job_role": job_role,
+                    "category": "INVALID",
+                    "existing_staff_id": None,
+                    "assigned_credentials": [],
+                    "notes": notes,
+                    "valid": False,
+                    "error": "Missing valid Email Address or Full Name.",
+                }
+            )
+            continue
+
+        requested_codes: list[str] = []
+        if raw_cred:
+            for token in [t.strip() for t in raw_cred.split(",") if t.strip()]:
+                ct = cred_by_code.get(token.upper()) or cred_by_name.get(token.lower())
+                if ct and ct.code not in requested_codes:
+                    requested_codes.append(ct.code)
+
+        matched = by_email.get(email) or (by_code.get(staff_code) if staff_code else None)
+        if matched is None:
+            if email in seen_emails_new:
+                category_counts["INVALID"] += 1
+                parsed_rows.append(
+                    {
+                        "row_number": idx,
+                        "work_email": email,
+                        "full_name": full_name,
+                        "staff_code": staff_code,
+                        "department": department,
+                        "job_role": job_role,
+                        "category": "INVALID",
+                        "existing_staff_id": None,
+                        "assigned_credentials": [],
+                        "notes": notes,
+                        "valid": False,
+                        "error": f"Duplicate new applicant email '{email}' in CSV.",
+                    }
+                )
+                continue
+            seen_emails_new.add(email)
+
+            if not staff_code or staff_code in by_code:
+                while f"STF-GF{next_seq:03d}" in by_code:
+                    next_seq += 1
+                staff_code = f"STF-GF{next_seq:03d}"
+                next_seq += 1
+
+            assigned = list(dict.fromkeys(required_codes + requested_codes))
+            category = "NEW_APPLICANT_ONBOARDING"
+            category_counts[category] += 1
+            parsed_rows.append(
+                {
+                    "row_number": idx,
+                    "work_email": email,
+                    "full_name": full_name,
+                    "staff_code": staff_code,
+                    "department": department,
+                    "job_role": job_role,
+                    "category": category,
+                    "existing_staff_id": None,
+                    "assigned_credentials": assigned,
+                    "notes": notes,
+                    "valid": True,
+                    "error": None,
+                }
+            )
+            continue
+
+        # Existing staff member: assign ONLY non-existing credentials/tasks
+        already_active = active_creds_by_staff.get(matched.id, set())
+        candidate_codes = list(dict.fromkeys(required_codes + requested_codes))
+        missing_codes = [c for c in candidate_codes if c not in already_active]
+        profile_changed = department != matched.department or job_role != matched.job_role
+
+        if missing_codes:
+            category = "EXISTING_STAFF_CREDENTIAL_ASSIGNMENT"
+        elif profile_changed:
+            category = "EXISTING_STAFF_PROFILE_UPDATE"
+        else:
+            category = "NO_ACTION_ALREADY_UP_TO_DATE"
+
+        category_counts[category] += 1
+        parsed_rows.append(
+            {
+                "row_number": idx,
+                "work_email": matched.work_email,
+                "full_name": matched.full_name,
+                "staff_code": matched.staff_code,
+                "department": department,
+                "job_role": job_role,
+                "category": category,
+                "existing_staff_id": matched.id,
+                "assigned_credentials": missing_codes,
+                "notes": notes,
+                "valid": True,
+                "error": None,
+            }
+        )
+
+    return parsed_rows, category_counts, available_codes
+
+
+def preview_google_form_csv(
+    db: Session,
+    *,
+    actor: StaffProfile,
+    filename: str,
+    raw_bytes: bytes,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    checksum = hashlib.sha256(raw_bytes).hexdigest()
+    raw_rows = _parse_csv_rows(raw_bytes)
+    parsed_rows, category_counts, available_codes = _build_google_form_preview_rows(db, raw_rows)
+    invalid_count = category_counts["INVALID"]
+    valid_count = len(parsed_rows) - invalid_count
+
+    job = DataImportJob(
+        import_uid=uuid4().hex,
+        dataset_type=DataImportDataset.GOOGLE_FORM_SUBMISSIONS,
+        idempotency_key=idempotency_key,
+        source_checksum=checksum,
+        filename=filename[:255],
+        status=DataImportStatus.PREVIEWED,
+        total_rows=len(raw_rows),
+        valid_rows=valid_count,
+        invalid_rows=invalid_count,
+        inserted_rows=0,
+        skipped_duplicates=0,
+        error_report_json=json.dumps(
+            [{"row": r["row_number"], "error": r["error"]} for r in parsed_rows if not r["valid"]][
+                :100
+            ]
+        ),
+        created_by_id=actor.id,
+    )
+    db.add(job)
+    record_audit_event(
+        db,
+        actor=actor,
+        action="GOOGLE_FORM_PREVIEWED",
+        entity_type="data_import_job",
+        entity_id=job.import_uid,
+        summary=f"Previewed Google Form CSV ({valid_count} valid, {invalid_count} invalid).",
+        details=category_counts,
+    )
+    db.commit()
+    db.refresh(job)
+    return {
+        "import_uid": job.import_uid,
+        "filename": job.filename,
+        "status": job.status.value,
+        "total_rows": job.total_rows,
+        "valid_rows": job.valid_rows,
+        "invalid_rows": job.invalid_rows,
+        "category_summary": category_counts,
+        "available_credential_codes": available_codes,
+        "rows": parsed_rows,
+    }
+
+
+def apply_google_form_csv(
+    db: Session,
+    *,
+    actor: StaffProfile,
+    filename: str,
+    raw_bytes: bytes,
+    overrides: list[dict[str, Any]] | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    checksum = hashlib.sha256(raw_bytes).hexdigest()
+    if idempotency_key:
+        existing = db.scalar(
+            select(DataImportJob).where(DataImportJob.idempotency_key == idempotency_key)
+        )
+        if existing is not None and existing.status == DataImportStatus.APPLIED:
+            return {
+                "import_uid": existing.import_uid,
+                "status": existing.status.value,
+                "total_rows": existing.total_rows,
+                "new_staff_created": existing.inserted_rows,
+                "existing_staff_updated": 0,
+                "credentials_assigned": 0,
+                "skipped_rows": existing.skipped_duplicates,
+                "category_summary": {},
+            }
+
+    raw_rows = _parse_csv_rows(raw_bytes)
+    parsed_rows, category_counts, _ = _build_google_form_preview_rows(db, raw_rows)
+    override_map = {int(o["row_number"]): o for o in (overrides or []) if "row_number" in o}
+
+    cred_types = {
+        c.code: c
+        for c in db.scalars(select(CredentialType).where(CredentialType.is_active.is_(True))).all()
+    }
+    now = datetime.now(UTC)
+    today = now.date()
+    default_pw_hash = hash_password("StafflineImport2026!")
+
+    new_staff_created = 0
+    existing_staff_updated = 0
+    credentials_assigned = 0
+    skipped_rows = 0
+
+    for row in parsed_rows:
+        ov = override_map.get(row["row_number"], {})
+        if not row["valid"] or ov.get("skip"):
+            skipped_rows += 1
+            continue
+
+        target_dept = (ov.get("department") or row["department"]).strip()
+        target_role = (ov.get("job_role") or row["job_role"]).strip()
+        target_cat = ov.get("category") or row["category"]
+        target_creds = (
+            list(ov["assigned_credentials"])
+            if "assigned_credentials" in ov and isinstance(ov["assigned_credentials"], list)
+            else list(row["assigned_credentials"])
+        )
+
+        if target_cat == "NO_ACTION_ALREADY_UP_TO_DATE" and not target_creds:
+            skipped_rows += 1
+            continue
+
+        staff: StaffProfile | None = None
+        if row["existing_staff_id"] is not None:
+            staff = db.get(StaffProfile, row["existing_staff_id"])
+            if staff is not None and (
+                staff.department != target_dept or staff.job_role != target_role
+            ):
+                staff.department = target_dept
+                staff.job_role = target_role
+                db.flush()
+                sync_staff_scd2(db, staff, effective_at=now)
+                existing_staff_updated += 1
+        else:
+            staff = StaffProfile(
+                staff_code=row["staff_code"],
+                full_name=row["full_name"],
+                work_email=row["work_email"],
+                department=target_dept,
+                job_role=target_role,
+                employment_status=EmploymentStatus.ACTIVE,
+                role=StaffRole.STAFF,
+                password_hash=default_pw_hash,
+            )
+            db.add(staff)
+            db.flush()
+            sync_staff_scd2(db, staff, effective_at=now)
+            new_staff_created += 1
+
+        if staff is None:
+            skipped_rows += 1
+            continue
+
+        for code in target_creds:
+            ct = cred_types.get(code)
+            if ct is None:
+                continue
+            already = db.scalar(
+                select(StaffCredential).where(
+                    StaffCredential.staff_id == staff.id,
+                    StaffCredential.credential_type_id == ct.id,
+                    StaffCredential.verification_status.in_(
+                        [
+                            CredentialStatus.PENDING,
+                            CredentialStatus.UNDER_REVIEW,
+                            CredentialStatus.VERIFIED,
+                        ]
+                    ),
+                )
+            )
+            if already is not None:
+                continue
+            exp_date = (
+                today + timedelta(days=ct.validity_period_days)
+                if ct.requires_expiry_date and ct.validity_period_days
+                else None
+            )
+            db.add(
+                StaffCredential(
+                    staff_id=staff.id,
+                    credential_type_id=ct.id,
+                    issue_date=today,
+                    expiry_date=exp_date,
+                    verification_status=CredentialStatus.PENDING,
+                    notes=row["notes"] or "Auto-assigned from Google Form submission",
+                )
+            )
+            credentials_assigned += 1
+
+    job = DataImportJob(
+        import_uid=uuid4().hex,
+        dataset_type=DataImportDataset.GOOGLE_FORM_SUBMISSIONS,
+        idempotency_key=idempotency_key,
+        source_checksum=checksum,
+        filename=filename[:255],
+        status=DataImportStatus.APPLIED,
+        total_rows=len(raw_rows),
+        valid_rows=len(raw_rows) - category_counts["INVALID"],
+        invalid_rows=category_counts["INVALID"],
+        inserted_rows=new_staff_created,
+        skipped_duplicates=skipped_rows,
+        error_report_json=json.dumps([]),
+        created_by_id=actor.id,
+        applied_at=now,
+    )
+    db.add(job)
+    record_audit_event(
+        db,
+        actor=actor,
+        action="GOOGLE_FORM_APPLIED",
+        entity_type="data_import_job",
+        entity_id=job.import_uid,
+        summary=(
+            f"Applied Google Form CSV: {new_staff_created} new staff, "
+            f"{existing_staff_updated} updated, {credentials_assigned} non-existing credentials assigned."
+        ),
+        details=category_counts,
+    )
+    db.commit()
+    db.refresh(job)
+    return {
+        "import_uid": job.import_uid,
+        "status": job.status.value,
+        "total_rows": job.total_rows,
+        "new_staff_created": new_staff_created,
+        "existing_staff_updated": existing_staff_updated,
+        "credentials_assigned": credentials_assigned,
+        "skipped_rows": skipped_rows,
+        "category_summary": category_counts,
+    }

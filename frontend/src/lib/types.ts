@@ -511,3 +511,41 @@ export interface DimStaffHistoryRow {
   effective_to: string | null;
   is_current: boolean;
 }
+
+export interface GoogleFormPreviewRow {
+  row_number: number;
+  work_email: string;
+  full_name: string;
+  staff_code: string;
+  department: string;
+  job_role: string;
+  category: string;
+  existing_staff_id: number | null;
+  assigned_credentials: string[];
+  notes: string | null;
+  valid: boolean;
+  error: string | null;
+}
+
+export interface GoogleFormPreview {
+  import_uid: string;
+  filename: string;
+  status: string;
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows: number;
+  category_summary: Record<string, number>;
+  available_credential_codes: string[];
+  rows: GoogleFormPreviewRow[];
+}
+
+export interface GoogleFormApplyResult {
+  import_uid: string;
+  status: string;
+  total_rows: number;
+  new_staff_created: number;
+  existing_staff_updated: number;
+  credentials_assigned: number;
+  skipped_rows: number;
+  category_summary: Record<string, number>;
+}

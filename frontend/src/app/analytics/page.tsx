@@ -9,6 +9,9 @@ import type {
   DataImportJob,
   DimStaffHistoryRow,
   EtlRun,
+  GoogleFormApplyResult,
+  GoogleFormPreview,
+  GoogleFormPreviewRow,
 } from "../../lib/types";
 
 function formatRate(val: number | null): string {
@@ -37,6 +40,13 @@ export default function AnalyticsPage() {
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [importResult, setImportResult] = useState<DataImportJob | null>(null);
   const [importBusy, setImportBusy] = useState(false);
+
+  const [gformFile, setGformFile] = useState<File | null>(null);
+  const [gformPreview, setGformPreview] = useState<GoogleFormPreview | null>(null);
+  const [gformRows, setGformRows] = useState<GoogleFormPreviewRow[]>([]);
+  const [gformSkipRows, setGformSkipRows] = useState<Record<number, boolean>>({});
+  const [gformApplyRes, setGformApplyRes] = useState<GoogleFormApplyResult | null>(null);
+  const [gformBusy, setGformBusy] = useState(false);
 
   const loadAnalytics = useCallback(async () => {
     if (!user || user.role === "STAFF") {
@@ -116,6 +126,46 @@ export default function AnalyticsPage() {
       setError(err instanceof ApiError ? err.message : "CSV import failed.");
     } finally {
       setImportBusy(false);
+    }
+  }
+
+  async function handleGformPreview() {
+    if (!gformFile || gformBusy) return;
+    setGformBusy(true);
+    setError(null);
+    setGformApplyRes(null);
+    try {
+      const prev = await api.previewGoogleFormCsv({ file: gformFile });
+      setGformPreview(prev);
+      setGformRows(prev.rows);
+      setGformSkipRows({});
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Google Form CSV preview failed.");
+    } finally {
+      setGformBusy(false);
+    }
+  }
+
+  async function handleGformApply() {
+    if (!gformFile || gformBusy) return;
+    setGformBusy(true);
+    setError(null);
+    try {
+      const overrides = gformRows.map((r) => ({
+        row_number: r.row_number,
+        category: r.category,
+        department: r.department,
+        job_role: r.job_role,
+        assigned_credentials: r.assigned_credentials,
+        skip: Boolean(gformSkipRows[r.row_number]),
+      }));
+      const res = await api.applyGoogleFormCsv({ file: gformFile, overrides });
+      setGformApplyRes(res);
+      await loadAnalytics();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Google Form CSV apply failed.");
+    } finally {
+      setGformBusy(false);
     }
   }
 
@@ -501,6 +551,173 @@ export default function AnalyticsPage() {
                     </table>
                   </div>
                 </div>
+              </section>
+            )}
+
+            {user?.role === "ADMIN" && (
+              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Google Form Submissions — Auto-Categorization & Task Assignment
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  Upload a Google Forms CSV export. Staffline automatically categorizes applicants
+                  vs existing staff, assigns missing required credentials, and lets you manually
+                  edit any row before applying.
+                </p>
+
+                <div className="mt-4 flex flex-wrap items-end gap-4">
+                  <div>
+                    <label htmlFor="gform-file" className="block text-xs font-medium text-slate-700">
+                      Google Form CSV File
+                    </label>
+                    <input
+                      id="gform-file"
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={(e) => {
+                        setGformFile(e.target.files?.[0] ?? null);
+                        setGformPreview(null);
+                        setGformApplyRes(null);
+                      }}
+                      className="mt-1 block text-xs text-slate-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!gformFile || gformBusy}
+                    onClick={handleGformPreview}
+                    className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {gformBusy ? "Processing..." : "Preview & Categorize"}
+                  </button>
+                  {gformPreview && (
+                    <button
+                      type="button"
+                      disabled={!gformFile || gformBusy}
+                      onClick={handleGformApply}
+                      className="rounded bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                    >
+                      Apply Categorized Assignments
+                    </button>
+                  )}
+                </div>
+
+                {gformApplyRes && (
+                  <div
+                    role="status"
+                    className="mt-4 rounded border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900"
+                  >
+                    Applied Google Form import: <strong>{gformApplyRes.new_staff_created}</strong>{" "}
+                    new staff created, <strong>{gformApplyRes.existing_staff_updated}</strong>{" "}
+                    existing staff updated, <strong>{gformApplyRes.credentials_assigned}</strong>{" "}
+                    non-existing credentials assigned ({gformApplyRes.skipped_rows} skipped).
+                  </div>
+                )}
+
+                {gformPreview && (
+                  <div className="mt-4 space-y-3">
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {Object.entries(gformPreview.category_summary).map(([cat, count]) => (
+                        <span
+                          key={cat}
+                          className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700"
+                        >
+                          {cat}: {count}
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 text-slate-500">
+                          <tr>
+                            <th className="py-2 pr-2">Row</th>
+                            <th className="py-2 pr-2">Applicant / Staff</th>
+                            <th className="py-2 pr-2">Category</th>
+                            <th className="py-2 pr-2">Department (Editable)</th>
+                            <th className="py-2 pr-2">Role (Editable)</th>
+                            <th className="py-2 pr-2">Auto-Assigned Missing Credentials (Editable)</th>
+                            <th className="py-2">Skip</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {gformRows.map((row, idx) => (
+                            <tr key={row.row_number} className="border-b border-slate-100">
+                              <td className="py-2 pr-2 font-mono">{row.row_number}</td>
+                              <td className="py-2 pr-2">
+                                <div className="font-medium text-slate-900">
+                                  {row.full_name || "(missing)"}
+                                </div>
+                                <div className="text-slate-500">{row.work_email}</div>
+                                {row.error && <div className="text-rose-700">{row.error}</div>}
+                              </td>
+                              <td className="py-2 pr-2">
+                                <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px]">
+                                  {row.category}
+                                </span>
+                              </td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="text"
+                                  value={row.department}
+                                  disabled={!row.valid}
+                                  onChange={(e) => {
+                                    const next = [...gformRows];
+                                    next[idx] = { ...row, department: e.target.value };
+                                    setGformRows(next);
+                                  }}
+                                  className="w-28 rounded border border-slate-300 px-2 py-1 text-xs"
+                                />
+                              </td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="text"
+                                  value={row.job_role}
+                                  disabled={!row.valid}
+                                  onChange={(e) => {
+                                    const next = [...gformRows];
+                                    next[idx] = { ...row, job_role: e.target.value };
+                                    setGformRows(next);
+                                  }}
+                                  className="w-32 rounded border border-slate-300 px-2 py-1 text-xs"
+                                />
+                              </td>
+                              <td className="py-2 pr-2">
+                                <input
+                                  type="text"
+                                  value={row.assigned_credentials.join(", ")}
+                                  disabled={!row.valid}
+                                  onChange={(e) => {
+                                    const codes = e.target.value
+                                      .split(",")
+                                      .map((s) => s.trim().toUpperCase())
+                                      .filter(Boolean);
+                                    const next = [...gformRows];
+                                    next[idx] = { ...row, assigned_credentials: codes };
+                                    setGformRows(next);
+                                  }}
+                                  className="w-44 rounded border border-slate-300 px-2 py-1 font-mono text-xs"
+                                />
+                              </td>
+                              <td className="py-2">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(gformSkipRows[row.row_number])}
+                                  onChange={(e) =>
+                                    setGformSkipRows({
+                                      ...gformSkipRows,
+                                      [row.row_number]: e.target.checked,
+                                    })
+                                  }
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </section>
             )}
           </div>

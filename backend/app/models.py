@@ -729,6 +729,7 @@ class DimStaffHistory(Base):
 class DataImportDataset(enum.StrEnum):
     STAFF_PROFILES = "STAFF_PROFILES"
     SHIFTS = "SHIFTS"
+    GOOGLE_FORM_SUBMISSIONS = "GOOGLE_FORM_SUBMISSIONS"
 
 
 class DataImportStatus(enum.StrEnum):
