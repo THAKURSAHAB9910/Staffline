@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -35,8 +35,8 @@ from app.security import (
 from app.services.audit import record_audit_event
 from app.services.notifications import create_notification, notify_department_managers
 from app.services.storage import (
+    build_private_download_response,
     delete_private_document,
-    resolve_private_document,
     save_private_document,
 )
 
@@ -403,7 +403,7 @@ def download_leave_document(
     request_id: int,
     current_user: StaffProfile = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     req = db.scalar(
         select(LeaveRequest)
         .options(joinedload(LeaveRequest.staff))
@@ -419,12 +419,10 @@ def download_leave_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No supporting document attached to this leave request.",
         )
-    path = resolve_private_document(req.supporting_doc_storage_key)
-    return FileResponse(
-        path=path,
-        media_type=req.supporting_doc_content_type or "application/octet-stream",
+    return build_private_download_response(
+        req.supporting_doc_storage_key,
         filename=req.supporting_doc_original_name or f"leave-{req.id}-document",
-        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"},
+        content_type=req.supporting_doc_content_type,
     )
 
 

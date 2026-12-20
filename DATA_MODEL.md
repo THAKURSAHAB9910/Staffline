@@ -131,3 +131,7 @@ Stores extracted page/section chunks, prompt-injection flags, embedding provenan
 - `data_import_jobs`: Tracks CSV preview/apply jobs (`import_uid`, `dataset_type`, optional unique `idempotency_key`, `source_checksum`, row counts, `error_report_json`, `status` in `PREVIEWED | APPLIED | FAILED`).
 - `etl_runs`: Tracks workforce ETL executions (`run_uid`, `trigger_type`, `status` in `RUNNING | COMPLETED | PARTIAL | FAILED`, `start_date`, `end_date`, `source_records_extracted`, `rows_loaded`, `failed_departments_count`, `error_summary`).
 - `analytics_department_daily`: Idempotent daily department analytical snapshots (`UniqueConstraint(snapshot_date, department)`) storing `active_staff_count`, `scheduled_shifts_count`, `covered_shifts_count`, `scheduled_hours`, `recorded_hours`, `overtime_indicator_hours`, `approved_leave_requests_count`, `pending_approvals_count`, `verified_credentials_count`, `ready_staff_count`, nullable `avg_approval_turnaround_hours`, and `etl_run_id`.
+
+### Distributed Authentication Rate Limiting (`0008_login_rate_limits`)
+
+- `auth_rate_limits`: Shared PostgreSQL/SQLite rate-limit table storing SHA-256 `rate_key` (`ip:email` hash, no plaintext PII), `failure_count`, `window_started_at`, and indexed `expires_at` for multi-worker brute-force protection.

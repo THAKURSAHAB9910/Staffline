@@ -17,8 +17,12 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 480
 
     database_url: str = "sqlite:///./staffline_local.db"
+    storage_backend: str = "local"  # local | supabase
     upload_dir: str = "./private_uploads"
     max_upload_bytes: int = 5 * 1024 * 1024  # 5 MiB
+    supabase_url: str | None = None
+    supabase_service_role_key: str | None = None
+    supabase_storage_bucket: str = "staffline-private-uploads"
     cors_origins: str = "http://localhost:3000"
 
     # Policy Intelligence embedding & LLM settings
@@ -51,6 +55,11 @@ class Settings(BaseSettings):
             ):
                 raise RuntimeError(
                     "SECRET_KEY must be set to a unique >=32-character secret outside development/test."
+                )
+        if self.storage_backend.strip().lower() == "supabase":
+            if not self.supabase_url or not self.supabase_service_role_key:
+                raise RuntimeError(
+                    "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required when STORAGE_BACKEND=supabase."
                 )
 
 

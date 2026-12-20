@@ -12,6 +12,8 @@ import type {
   GoogleFormApplyResult,
   GoogleFormPreview,
   GoogleFormPreviewRow,
+  WhatIfScenarioType,
+  WhatIfSimulationResponse,
 } from "../../lib/types";
 
 function formatRate(val: number | null): string {
@@ -47,6 +49,10 @@ export default function AnalyticsPage() {
   const [gformSkipRows, setGformSkipRows] = useState<Record<number, boolean>>({});
   const [gformApplyRes, setGformApplyRes] = useState<GoogleFormApplyResult | null>(null);
   const [gformBusy, setGformBusy] = useState(false);
+
+  const [simScenario, setSimScenario] = useState<WhatIfScenarioType>("STAFF_UNAVAILABLE");
+  const [simBusy, setSimBusy] = useState(false);
+  const [simResult, setSimResult] = useState<WhatIfSimulationResponse | null>(null);
 
   const loadAnalytics = useCallback(async () => {
     if (!user || user.role === "STAFF") {
@@ -275,6 +281,20 @@ export default function AnalyticsPage() {
           >
             Apply Filters
           </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() =>
+              api.downloadAnalyticsCsv({
+                department: user?.role === "ADMIN" && department.trim() ? department.trim() : undefined,
+                start_date: startDate || undefined,
+                end_date: endDate || undefined,
+              })
+            }
+            className="rounded border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Export CSV
+          </button>
           {user?.role === "ADMIN" && (
             <button
               type="button"
@@ -410,6 +430,112 @@ export default function AnalyticsPage() {
                   </div>
                 ))}
               </dl>
+            </section>
+
+            <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    What-If Workforce Simulator
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Test hypothetical staffing, leave, or credential scenarios without modifying
+                    production data.
+                  </p>
+                </div>
+                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+                  Read-only isolated simulation
+                </span>
+              </div>
+              <div className="mt-4 flex flex-wrap items-end gap-3">
+                <div>
+                  <label htmlFor="sim-scenario" className="block text-xs font-medium text-slate-700">
+                    Scenario Type
+                  </label>
+                  <select
+                    id="sim-scenario"
+                    value={simScenario}
+                    onChange={(e) => setSimScenario(e.target.value as WhatIfScenarioType)}
+                    className="mt-1 rounded border border-slate-300 px-3 py-1.5 text-sm"
+                  >
+                    <option value="STAFF_UNAVAILABLE">Staff Member Unavailable</option>
+                    <option value="CONCURRENT_LEAVE">Concurrent Leave Request</option>
+                    <option value="CREDENTIAL_EXPIRED">Credential Expiration Impact</option>
+                    <option value="SHIFT_TIME_CHANGE">Shift Time Change</option>
+                    <option value="CAPACITY_REDUCTION">Department Capacity Reduction</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={simBusy}
+                  onClick={async () => {
+                    setSimBusy(true);
+                    setError(null);
+                    try {
+                      const res = await api.runWhatIfSimulation({
+                        scenario_type: simScenario,
+                        department:
+                          user?.role === "ADMIN" && department.trim()
+                            ? department.trim()
+                            : undefined,
+                        start_date: startDate || undefined,
+                        end_date: endDate || undefined,
+                      });
+                      setSimResult(res);
+                    } catch (err) {
+                      setError(
+                        err instanceof ApiError ? err.message : "What-If simulation failed."
+                      );
+                    } finally {
+                      setSimBusy(false);
+                    }
+                  }}
+                  className="rounded bg-teal-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  {simBusy ? "Simulating..." : "Run Simulation"}
+                </button>
+              </div>
+              {simResult && (
+                <div className="mt-4 space-y-3 rounded border border-slate-200 bg-slate-50 p-4 text-xs">
+                  <div className="flex flex-wrap gap-6">
+                    <div>
+                      <span className="text-slate-500">Before Readiness:</span>{" "}
+                      <strong className="text-slate-900">
+                        {simResult.before_summary.readiness_score}/100
+                      </strong>{" "}
+                      ({simResult.before_summary.covered_ready_shifts}/
+                      {simResult.before_summary.total_shifts} covered)
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Projected After:</span>{" "}
+                      <strong className="text-amber-800">
+                        {simResult.after_summary.projected_readiness_score}/100
+                      </strong>{" "}
+                      ({simResult.after_summary.impacted_shifts_count} impacted shifts)
+                    </div>
+                  </div>
+                  {simResult.conflicts.length > 0 && (
+                    <ul className="list-disc pl-4 text-rose-700">
+                      {simResult.conflicts.slice(0, 5).map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {simResult.feasible_alternatives.length > 0 && (
+                    <div>
+                      <div className="font-semibold text-slate-800">Feasible Alternatives:</div>
+                      <ul className="mt-1 list-disc pl-4 text-emerald-800">
+                        {simResult.feasible_alternatives.slice(0, 4).map((a, idx) => (
+                          <li key={idx}>
+                            Shift #{a.shift_id} ({a.shift_date}) → {a.candidate_name} (
+                            {a.candidate_staff_code}): {a.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             {user?.role === "ADMIN" && (

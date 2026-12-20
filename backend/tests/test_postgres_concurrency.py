@@ -140,3 +140,20 @@ def test_postgres_concurrent_shift_change_approvals_serialized(client: TestClien
         results = sorted(list(pool.map(_decide, ["APPROVED", "REJECTED"])))
 
     assert results == [200, 409]
+
+
+@pytest.mark.skipif(not IS_POSTGRES, reason="Requires PostgreSQL TEST_DATABASE_URL")
+def test_postgres_concurrent_login_rate_limit_shared_across_workers(client: TestClient):
+
+    def _fail_login(_i: int) -> int:
+        worker_client = TestClient(client.app)
+        return worker_client.post(
+            "/api/auth/login",
+            json={"work_email": "pg-ratelimit@test.local", "password": "WrongPassword123!"},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        codes = list(pool.map(_fail_login, range(18)))
+
+    assert codes.count(401) == 15
+    assert codes.count(429) >= 3

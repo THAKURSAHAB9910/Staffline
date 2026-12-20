@@ -794,6 +794,84 @@ class GoogleFormPreviewOut(BaseModel):
     rows: list[GoogleFormPreviewRowOut]
 
 
+class RiskFindingOut(BaseModel):
+    finding_id: str
+    category: str
+    classification: str
+    severity: str
+    department: str
+    relevant_dates: list[str]
+    explanation: str
+    supporting_records: list[str]
+    policy_citations: list[dict[str, Any]]
+    recommended_action: str
+    requires_manager_approval: bool
+    resolution_status: str
+
+
+class RiskRadarReportOut(BaseModel):
+    department: str
+    horizon_days: int
+    calculated_at: datetime
+    total_findings: int
+    high_severity_count: int
+    confirmed_conflicts_count: int
+    findings: list[RiskFindingOut]
+
+
+class DepartmentReadinessScoreOut(BaseModel):
+    department: str
+    score: float
+    calculated_at: datetime
+    horizon_days: int
+    methodology: str
+    contributing_factors: dict[str, int]
+    missing_data: list[str]
+
+
+class DailyWorkforceBriefOut(BaseModel):
+    department: str
+    generated_at: datetime
+    readiness_score: float
+    critical_risks_count: int
+    confirmed_conflicts_count: int
+    total_findings: int
+    top_findings: list[RiskFindingOut]
+    recommended_next_actions: list[str]
+    missing_data: list[str]
+
+
+class WhatIfSimulationRequest(BaseModel):
+    scenario_type: Literal[
+        "STAFF_UNAVAILABLE",
+        "CONCURRENT_LEAVE",
+        "CREDENTIAL_EXPIRED",
+        "SHIFT_TIME_CHANGE",
+        "CAPACITY_REDUCTION",
+    ]
+    department: str | None = Field(default=None, max_length=100)
+    staff_ids: list[int] = Field(default_factory=list, max_length=20)
+    shift_id: int | None = Field(default=None, gt=0)
+    start_date: date | None = None
+    end_date: date | None = None
+    new_start_at: datetime | None = None
+    new_end_at: datetime | None = None
+    capacity_reduction_count: int = Field(default=1, ge=1, le=20)
+
+
+class WhatIfSimulationResponse(BaseModel):
+    scenario_type: str
+    department: str
+    window_start: str
+    window_end: str
+    mutated_production_data: bool
+    before_summary: dict[str, Any]
+    after_summary: dict[str, Any]
+    impacted_shifts: list[dict[str, Any]]
+    conflicts: list[str]
+    feasible_alternatives: list[dict[str, Any]]
+
+
 class GoogleFormApplyOut(BaseModel):
     import_uid: str
     status: str

@@ -22,6 +22,9 @@ This ledger records only implemented, verified capabilities of Staffline.
 | Browser-Native Voice Input & Speech Playback | Implemented | Uses existing `/api/assistant/query` | `/assistant` (Web Speech APIs + text fallback) | `voice-analytics-workflow.spec.ts` |
 | CSV Data Contracts, Ingestion, SCD2 & ETL | Implemented | `data_engineering.py`, `scd2.py`, `0007_data_eng_scd2_analytics` | `/analytics` (Admin) | `test_data_engineering_analytics.py`, Playwright E2E |
 | Workforce Analytics & Trend Reporting | Implemented | `analytics.py`, `analytics_department_daily` | `/analytics`, `/dashboard` | `test_data_engineering_analytics.py`, Playwright E2E |
+| Flexible CSV Auto-Categorization & Task Assignment | Implemented | `data_engineering.py` (`/forms/preview`, `/forms/apply`) | `/analytics` (Admin) | `test_data_engineering_analytics.py` |
+| Workforce Risk Radar, Readiness Score & What-If Simulator | Implemented | `risk_radar.py`, `simulator.py`, `/api/risk-radar/*` | `/dashboard`, `/assistant`, `/analytics` | `test_risk_radar_copilot.py`, Playwright E2E |
+| Security Headers, Login Rate Limit & Analytics CSV Export | Implemented | `main.py`, `auth.py`, `analytics.py` (`/export`) | Global API + `/analytics` | `test_risk_radar_copilot.py` |
 | Synthetic Seed Data | Implemented | `backend/app/seed.py` | `/login`, `/policies`, `/schedule`, `/leave`, `/analytics` | Executed locally and in CI |
 
 ## Out of Scope / Not Implemented

@@ -549,3 +549,96 @@ export interface GoogleFormApplyResult {
   skipped_rows: number;
   category_summary: Record<string, number>;
 }
+
+export interface RiskFinding {
+  finding_id: string;
+  category: string;
+  classification: string;
+  severity: string;
+  department: string;
+  relevant_dates: string[];
+  explanation: string;
+  supporting_records: string[];
+  policy_citations: Array<{
+    document_id?: number;
+    document_code?: string;
+    document_title?: string;
+    version_number?: number;
+  }>;
+  recommended_action: string;
+  requires_manager_approval: boolean;
+  resolution_status: string;
+}
+
+export interface RiskRadarReport {
+  department: string;
+  horizon_days: number;
+  calculated_at: string;
+  total_findings: number;
+  high_severity_count: number;
+  confirmed_conflicts_count: number;
+  findings: RiskFinding[];
+}
+
+export interface DepartmentReadinessScore {
+  department: string;
+  score: number;
+  calculated_at: string;
+  horizon_days: number;
+  methodology: string;
+  contributing_factors: Record<string, number>;
+  missing_data: string[];
+}
+
+export interface DailyWorkforceBrief {
+  department: string;
+  generated_at: string;
+  readiness_score: number;
+  critical_risks_count: number;
+  confirmed_conflicts_count: number;
+  total_findings: number;
+  top_findings: RiskFinding[];
+  recommended_next_actions: string[];
+  missing_data: string[];
+}
+
+export type WhatIfScenarioType =
+  | "STAFF_UNAVAILABLE"
+  | "CONCURRENT_LEAVE"
+  | "CREDENTIAL_EXPIRED"
+  | "SHIFT_TIME_CHANGE"
+  | "CAPACITY_REDUCTION";
+
+export interface WhatIfSimulationResponse {
+  scenario_type: WhatIfScenarioType;
+  department: string;
+  window_start: string;
+  window_end: string;
+  mutated_production_data: boolean;
+  before_summary: {
+    readiness_score: number;
+    total_shifts: number;
+    covered_ready_shifts: number;
+  };
+  after_summary: {
+    projected_readiness_score: number;
+    impacted_shifts_count: number;
+    projected_covered_ready_shifts: number;
+  };
+  impacted_shifts: Array<{
+    shift_id: number;
+    shift_date: string;
+    staff_code: string;
+    staff_name: string;
+    impact: string;
+  }>;
+  conflicts: string[];
+  feasible_alternatives: Array<{
+    shift_id: number;
+    shift_date: string;
+    candidate_staff_id: number;
+    candidate_staff_code: string;
+    candidate_name: string;
+    reason: string;
+  }>;
+}

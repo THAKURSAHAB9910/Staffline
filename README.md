@@ -95,4 +95,5 @@ See [TEST_STRATEGY.md](TEST_STRATEGY.md) and [CLAIM_VERIFICATION.md](CLAIM_VERIF
 - Pattern-based prompt-injection filtering is defense-in-depth alongside treating retrieved text as untrusted data inside `<untrusted_policy_excerpt>` delimiters.
 - Voice input and speech synthesis rely on browser-native Web Speech APIs (`SpeechRecognition` / `speechSynthesis`); unsupported browsers and denied microphone permissions fall back to full text interaction.
 - Workforce analytics are ETL-driven daily snapshots (`analytics_department_daily`) rather than real-time streaming analytics, and `overtime_indicator_hours` is an operational hours indicator rather than a payroll calculation.
-- Full multi-container `docker compose up` runtime has not been verified end-to-end.
+- Private document persistence supports local disk (`STORAGE_BACKEND=local`) or a private Supabase Storage bucket (`STORAGE_BACKEND=supabase` with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` on the backend; see [RUNBOOK.md](RUNBOOK.md)). Until `STORAGE_BACKEND=supabase` is configured on Render, Render Free's `/tmp` disk remains ephemeral.
+- Login brute-force rate limiting (`POST /api/auth/login`) is backed by the shared database table `auth_rate_limits` (`0008_login_rate_limits`) with fail-closed `503` behavior if the rate-limit store is unavailable.

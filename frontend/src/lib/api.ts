@@ -7,12 +7,17 @@ import type {
   AuditLog,
   CredentialStatus,
   CredentialType,
+  DailyWorkforceBrief,
   DataContract,
   DataImportJob,
+  DepartmentReadinessScore,
   DimStaffHistoryRow,
   EtlRun,
   GoogleFormApplyResult,
   GoogleFormPreview,
+  RiskRadarReport,
+  WhatIfScenarioType,
+  WhatIfSimulationResponse,
   LeaveBalance,
   LeaveRequest,
   LeaveType,
@@ -590,6 +595,71 @@ export const api = {
     return request<GoogleFormApplyResult>("/api/data-engineering/forms/apply", {
       method: "POST",
       body: form,
+    });
+  },
+  async downloadAnalyticsCsv(params?: {
+    department?: string;
+    start_date?: string;
+    end_date?: string;
+  }): Promise<void> {
+    const qs = new URLSearchParams();
+    if (params?.department) qs.set("department", params.department);
+    if (params?.start_date) qs.set("start_date", params.start_date);
+    if (params?.end_date) qs.set("end_date", params.end_date);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/api/analytics/export${suffix}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Unable to export analytics CSV (${res.status}).`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "staffline-analytics.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+  getRiskRadarFindings(params?: {
+    department?: string;
+    horizon_days?: number;
+  }): Promise<RiskRadarReport> {
+    const qs = new URLSearchParams();
+    if (params?.department) qs.set("department", params.department);
+    if (params?.horizon_days) qs.set("horizon_days", String(params.horizon_days));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<RiskRadarReport>(`/api/risk-radar/findings${suffix}`);
+  },
+  getDepartmentReadinessScore(params?: {
+    department?: string;
+    horizon_days?: number;
+  }): Promise<DepartmentReadinessScore> {
+    const qs = new URLSearchParams();
+    if (params?.department) qs.set("department", params.department);
+    if (params?.horizon_days) qs.set("horizon_days", String(params.horizon_days));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<DepartmentReadinessScore>(`/api/risk-radar/readiness-score${suffix}`);
+  },
+  getDailyWorkforceBrief(department?: string): Promise<DailyWorkforceBrief> {
+    const qs = department ? `?department=${encodeURIComponent(department)}` : "";
+    return request<DailyWorkforceBrief>(`/api/risk-radar/brief${qs}`);
+  },
+  runWhatIfSimulation(payload: {
+    scenario_type: WhatIfScenarioType;
+    department?: string;
+    staff_ids?: number[];
+    shift_id?: number;
+    start_date?: string;
+    end_date?: string;
+    capacity_reduction_count?: number;
+  }): Promise<WhatIfSimulationResponse> {
+    return request<WhatIfSimulationResponse>("/api/risk-radar/simulate", {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
 };

@@ -83,4 +83,13 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 - `POST /api/data-engineering/etl/run`, `GET /api/data-engineering/etl/runs`: Admin-triggered daily department ETL (`MANUAL`) and run history (`Admin`/`Manager`).
 - `GET /api/analytics/overview`: Department-scoped live operational counts and historical ETL analytical metrics with date-range filtering, missing-data (`null`) vs zero distinction, data freshness, and metric definitions (`Manager` scoped to own department; `Admin` all/filtered; `Staff` `403`).
 - `GET /api/analytics/history/staff`: SCD Type 2 `dim_staff_history` records with optional `as_of` point-in-time reconstruction (`Manager` scoped to own department; `Admin` all/filtered).
+- `GET /api/analytics/export`: Permission-checked CSV export of daily department analytics with formula-injection neutralization (`Manager` scoped to own department; `Admin` all/filtered).
+- `POST /api/data-engineering/forms/preview`, `POST /api/data-engineering/forms/apply`: Admin-only flexible CSV ingestion that auto-categorizes new applicants vs existing staff, auto-assigns missing required credentials, and supports manual row overrides before applying.
 - `PATCH /api/staff/{staff_id}`: Admin-only staff attribute update (`department`, `job_role`, `employment_status`, `role`) with automatic SCD Type 2 dimension transition.
+
+## Workforce Risk Radar & What-If Simulator
+
+- `GET /api/risk-radar/findings`: Deterministic operational risk findings (expiring credentials, leave/shift overlaps, unready staff scheduled, coverage shortages, approval bottlenecks, missing entitlements) scoped by department (`Manager`/`Admin`).
+- `GET /api/risk-radar/readiness-score`: Explainable weighted department readiness score (`0–100`) with methodology, contributing factors, and missing-data indicators (`Manager`/`Admin`).
+- `GET /api/risk-radar/brief`: Department-scoped Daily Workforce Brief (`Manager`/`Admin`).
+- `POST /api/risk-radar/simulate`: Read-only isolated What-If simulation (`STAFF_UNAVAILABLE`, `CONCURRENT_LEAVE`, `CREDENTIAL_EXPIRED`, `SHIFT_TIME_CHANGE`, `CAPACITY_REDUCTION`) returning before/after readiness, impacted shifts, and constraint-checked feasible replacements (`Manager`/`Admin`).

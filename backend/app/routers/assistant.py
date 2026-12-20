@@ -54,6 +54,21 @@ _TOOL_CATALOG: list[tuple[str, str, set[StaffRole]]] = [
         "Retrieve credential readiness status for yourself or an authorized department member.",
         {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
     ),
+    (
+        "run_workforce_risk_radar",
+        "Analyze department operational risks, expiring credentials, coverage gaps, and readiness score (Manager/Admin).",
+        {StaffRole.MANAGER, StaffRole.ADMIN},
+    ),
+    (
+        "run_what_if_simulation",
+        "Simulate hypothetical unavailability, leave, or capacity changes without modifying production data (Manager/Admin).",
+        {StaffRole.MANAGER, StaffRole.ADMIN},
+    ),
+    (
+        "get_recent_audit_history",
+        "Retrieve recent department-scoped audit trail events (Manager/Admin).",
+        {StaffRole.MANAGER, StaffRole.ADMIN},
+    ),
 ]
 
 

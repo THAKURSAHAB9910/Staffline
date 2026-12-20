@@ -1,11 +1,16 @@
 import logging
+import re
+from uuid import uuid4
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.logging_config import configure_logging
+from app.database import get_db
+from app.logging_config import configure_logging, request_id_ctx
 from app.routers import (
     analytics,
     assistant,
@@ -18,10 +23,12 @@ from app.routers import (
     leave,
     notifications,
     policies,
+    risk_radar,
     schedules,
     staff,
     timesheets,
 )
+from app.services.storage import check_storage_readiness
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -52,6 +59,27 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+_SAFE_REQ_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    raw_id = request.headers.get("X-Request-ID", "")
+    request_id = raw_id if _SAFE_REQ_ID_RE.match(raw_id) else uuid4().hex
+    token = request_id_ctx.set(request_id)
+    try:
+        response = await call_next(request)
+        response.headers.setdefault("X-Request-ID", request_id)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=()")
+        return response
+    finally:
+        request_id_ctx.reset(token)
+
+
 app.include_router(auth.router)
 app.include_router(staff.router)
 app.include_router(catalogue.router)
@@ -66,8 +94,32 @@ app.include_router(dashboard.router)
 app.include_router(assistant.router)
 app.include_router(data_engineering.router)
 app.include_router(analytics.router)
+app.include_router(risk_radar.router)
 
 
 @app.get("/health", tags=["Health"])
 def health_check() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready", tags=["Health"])
+def readiness_check(db: Session = Depends(get_db)) -> JSONResponse:
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        logger.warning("Readiness check failed: database unreachable.")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "unavailable", "database": "error"},
+        )
+    storage_status = check_storage_readiness()
+    overall = "ready" if storage_status == "ok" else "degraded"
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "status": overall,
+            "database": "ok",
+            "storage_backend": settings.storage_backend,
+            "storage": storage_status,
+        },
+    )

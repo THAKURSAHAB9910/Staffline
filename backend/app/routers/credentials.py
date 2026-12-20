@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -18,8 +18,8 @@ from app.security import assert_can_review_credential, assert_can_view_staff, ge
 from app.services.audit import record_audit_event
 from app.services.lifecycle import effective_credential_status, transition_credential_status
 from app.services.storage import (
+    build_private_download_response,
     delete_private_document,
-    resolve_private_document,
     save_private_document,
 )
 
@@ -297,7 +297,7 @@ def download_credential_document(
     cred_id: int,
     current_user: StaffProfile = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     cred = _load_credential_or_404(db, cred_id)
     assert_can_view_staff(current_user, cred.staff)
     if not cred.source_document_storage_key:
@@ -305,15 +305,10 @@ def download_credential_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No source document has been uploaded for this credential.",
         )
-    file_path = resolve_private_document(cred.source_document_storage_key)
-    return FileResponse(
-        path=file_path,
-        media_type=cred.source_document_content_type or "application/octet-stream",
+    return build_private_download_response(
+        cred.source_document_storage_key,
         filename=cred.source_document_original_name or "credential-evidence",
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox",
-        },
+        content_type=cred.source_document_content_type,
     )
 
 

@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.models import (
     AgentActionProposal,
     AgentProposalStatus,
+    AuditLog,
     LeaveRequest,
     Notification,
     RequestDecisionStatus,
@@ -40,6 +41,8 @@ from app.services.policy_rag import (
     retrieve_authorized_chunks,
 )
 from app.services.readiness import compute_staff_readiness
+from app.services.risk_radar import analyze_workforce_risks, compute_department_readiness_score
+from app.services.simulator import run_what_if_simulation
 
 logger = logging.getLogger("staffline.agent")
 
@@ -69,6 +72,26 @@ class EmptyArgs(BaseModel):
 
 class ReadinessArgs(BaseModel):
     staff_id: int | None = Field(default=None, gt=0)
+
+
+class RiskRadarArgs(BaseModel):
+    horizon_days: int = Field(default=14, ge=1, le=60)
+
+
+class WhatIfArgs(BaseModel):
+    scenario_type: Literal[
+        "STAFF_UNAVAILABLE",
+        "CONCURRENT_LEAVE",
+        "CREDENTIAL_EXPIRED",
+        "SHIFT_TIME_CHANGE",
+        "CAPACITY_REDUCTION",
+    ] = "STAFF_UNAVAILABLE"
+    staff_ids: list[int] = Field(default_factory=list, max_length=10)
+    capacity_reduction_count: int = Field(default=1, ge=1, le=10)
+
+
+class AuditArgs(BaseModel):
+    limit: int = Field(default=10, ge=1, le=25)
 
 
 class ToolExecutionRecord(BaseModel):
@@ -251,6 +274,72 @@ def _tool_get_credential_readiness(
     }
 
 
+def _tool_run_workforce_risk_radar(
+    db: Session, actor: StaffProfile, args: RiskRadarArgs
+) -> dict[str, Any]:
+    if actor.role == StaffRole.STAFF:
+        raise ToolAuthorizationError("Workforce Risk Radar requires Manager or Admin role.")
+    dept = actor.department if actor.role == StaffRole.MANAGER else None
+    risks = analyze_workforce_risks(db, department=dept, horizon_days=args.horizon_days)
+    score = compute_department_readiness_score(db, department=dept, horizon_days=args.horizon_days)
+    return {
+        "department": risks["department"],
+        "readiness_score": score["score"],
+        "calculated_at": risks["calculated_at"].isoformat(),
+        "total_findings": risks["total_findings"],
+        "high_severity_count": risks["high_severity_count"],
+        "confirmed_conflicts_count": risks["confirmed_conflicts_count"],
+        "findings": risks["findings"][:6],
+    }
+
+
+def _tool_run_what_if_simulation(
+    db: Session, actor: StaffProfile, args: WhatIfArgs
+) -> dict[str, Any]:
+    if actor.role == StaffRole.STAFF:
+        raise ToolAuthorizationError("What-If workforce simulation requires Manager or Admin role.")
+    return run_what_if_simulation(
+        db,
+        actor=actor,
+        scenario_type=args.scenario_type,
+        staff_ids=args.staff_ids,
+        capacity_reduction_count=args.capacity_reduction_count,
+    )
+
+
+def _tool_get_recent_audit_history(
+    db: Session, actor: StaffProfile, args: AuditArgs
+) -> dict[str, Any]:
+    if actor.role == StaffRole.STAFF:
+        raise ToolAuthorizationError("Audit history tool requires Manager or Admin role.")
+    stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(args.limit)
+    if actor.role == StaffRole.MANAGER:
+        dept_staff_ids = list(
+            db.scalars(
+                select(StaffProfile.id).where(StaffProfile.department == actor.department)
+            ).all()
+        )
+        stmt = (
+            select(AuditLog)
+            .where(AuditLog.actor_id.in_(dept_staff_ids) if dept_staff_ids else False)
+            .order_by(AuditLog.created_at.desc())
+            .limit(args.limit)
+        )
+    rows = list(db.scalars(stmt).all())
+    return {
+        "event_count": len(rows),
+        "events": [
+            {
+                "action": r.action,
+                "entity_type": r.entity_type,
+                "summary": r.summary,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
 TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "search_authorized_policies": PolicySearchArgs,
     "get_my_schedule": EmptyArgs,
@@ -259,6 +348,9 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "get_authorized_shift_changes": EmptyArgs,
     "get_manager_approval_summary": EmptyArgs,
     "get_credential_readiness": ReadinessArgs,
+    "run_workforce_risk_radar": RiskRadarArgs,
+    "run_what_if_simulation": WhatIfArgs,
+    "get_recent_audit_history": AuditArgs,
 }
 
 
@@ -307,8 +399,14 @@ def execute_registered_tool(
             data = _tool_get_authorized_shift_changes(db, actor, parsed_args)
         elif tool_name == "get_manager_approval_summary":
             data = _tool_get_manager_approval_summary(db, actor, parsed_args)
-        else:
+        elif tool_name == "get_credential_readiness":
             data = _tool_get_credential_readiness(db, actor, parsed_args)
+        elif tool_name == "run_workforce_risk_radar":
+            data = _tool_run_workforce_risk_radar(db, actor, parsed_args)
+        elif tool_name == "run_what_if_simulation":
+            data = _tool_run_what_if_simulation(db, actor, parsed_args)
+        else:
+            data = _tool_get_recent_audit_history(db, actor, parsed_args)
 
         elapsed = time.monotonic() - started
         if elapsed > TOOL_TIMEOUT_SECONDS:
@@ -370,6 +468,24 @@ def _plan_deterministic_tools(
         return planned
 
     if workflow == "manager_decision_support":
+        if any(w in q for w in ("what if", "unavailable", "simulat", "lose", "capacity")):
+            planned.append(("run_what_if_simulation", {"scenario_type": "STAFF_UNAVAILABLE"}))
+        if any(
+            w in q
+            for w in (
+                "risk",
+                "radar",
+                "attention",
+                "brief",
+                "readiness",
+                "expir",
+                "shortage",
+                "conflict",
+            )
+        ):
+            planned.append(("run_workforce_risk_radar", {"horizon_days": 14}))
+        if any(w in q for w in ("changed", "recent", "audit", "history")):
+            planned.append(("get_recent_audit_history", {"limit": 8}))
         planned.append(("get_manager_approval_summary", {}))
         if any(w in q for w in ("shift", "swap", "change", "schedule")):
             planned.append(("get_authorized_shift_changes", {}))
@@ -397,6 +513,16 @@ def _plan_deterministic_tools(
         return planned[:MAX_TOOL_CALLS]
 
     # workforce_operations: general intent routing across authorized tools
+    if actor.role != StaffRole.STAFF and any(
+        w in q for w in ("what if", "unavailable", "simulat", "capacity")
+    ):
+        planned.append(("run_what_if_simulation", {"scenario_type": "STAFF_UNAVAILABLE"}))
+    if actor.role != StaffRole.STAFF and any(
+        w in q for w in ("risk", "radar", "attention", "brief", "shortage", "expir")
+    ):
+        planned.append(("run_workforce_risk_radar", {"horizon_days": 14}))
+    if actor.role != StaffRole.STAFF and any(w in q for w in ("changed", "audit", "history")):
+        planned.append(("get_recent_audit_history", {"limit": 8}))
     if actor.role != StaffRole.STAFF and any(
         w in q for w in ("approval", "pending", "department", "summary", "queue", "coverage")
     ):
@@ -540,6 +666,28 @@ def _synthesize_deterministic_answer(
             parts.append(
                 f"Credential readiness ({rec.data.get('staff_code')}): {rec.data.get('overall_status')} "
                 f"({rec.data.get('verified_required_count')}/{rec.data.get('total_required_count')} required verified)."
+            )
+        elif rec.tool_name == "run_workforce_risk_radar":
+            d = rec.data
+            parts.append(
+                f"Workforce Risk Radar ({d.get('department')}, readiness score {d.get('readiness_score')}/100): "
+                f"{d.get('total_findings', 0)} finding(s), {d.get('high_severity_count', 0)} high-severity, "
+                f"{d.get('confirmed_conflicts_count', 0)} confirmed conflict(s)."
+            )
+        elif rec.tool_name == "run_what_if_simulation":
+            d = rec.data
+            after = d.get("after_summary", {})
+            alts = d.get("feasible_alternatives", [])
+            parts.append(
+                f"What-If simulation ({d.get('scenario_type')} in {d.get('department')}, read-only): "
+                f"{after.get('impacted_shifts_count', 0)} impacted shift(s), projected readiness "
+                f"{after.get('projected_readiness_score')}/100, {len(alts)} feasible replacement option(s)."
+            )
+        elif rec.tool_name == "get_recent_audit_history":
+            evts = rec.data.get("events", [])
+            top_ev = evts[0]["summary"] if evts else "none"
+            parts.append(
+                f"Recent audit events: {rec.data.get('event_count', 0)} recorded (latest: {top_ev})."
             )
 
     if not parts:

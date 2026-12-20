@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -45,9 +45,10 @@ from app.services.policy_rag import (
 )
 from app.services.storage import (
     ALLOWED_POLICY_CONTENT_TYPES,
+    build_private_download_response,
     delete_private_document,
-    resolve_private_document,
     save_private_document,
+    temporary_local_file,
 )
 
 router = APIRouter(prefix="/api/policies", tags=["Policy Intelligence"])
@@ -85,8 +86,8 @@ def _process_version_pipeline(db: Session, version: PolicyVersion) -> None:
     try:
         if not version.source_document_storage_key or not version.source_document_content_type:
             raise ValueError("Policy version has no source document attached.")
-        file_path = resolve_private_document(version.source_document_storage_key)
-        pages = extract_pages_from_file(file_path, version.source_document_content_type)
+        with temporary_local_file(version.source_document_storage_key) as file_path:
+            pages = extract_pages_from_file(file_path, version.source_document_content_type)
         chunks = chunk_pages(pages)
         embedder = get_embedding_provider()
         embeddings = embedder.embed_texts([c.content for c in chunks])
@@ -400,7 +401,7 @@ def download_policy_document(
     version_id: int,
     current_user: StaffProfile = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> FileResponse:
+) -> Response:
     version = db.scalar(
         select(PolicyVersion)
         .options(joinedload(PolicyVersion.document))
@@ -425,15 +426,10 @@ def download_policy_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No source file is attached to this policy version.",
         )
-    file_path = resolve_private_document(version.source_document_storage_key)
-    return FileResponse(
-        path=file_path,
-        media_type=version.source_document_content_type or "application/octet-stream",
+    return build_private_download_response(
+        version.source_document_storage_key,
         filename=version.source_document_original_name or f"policy-v{version.version_number}",
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox",
-        },
+        content_type=version.source_document_content_type,
     )
 
 
@@ -488,8 +484,10 @@ def reindex_policies(
             and ver.processing_status == PolicyProcessingStatus.READY
         ):
             try:
-                file_path = resolve_private_document(ver.source_document_storage_key or "")
-                pages = extract_pages_from_file(file_path, ver.source_document_content_type or "")
+                with temporary_local_file(ver.source_document_storage_key or "") as file_path:
+                    pages = extract_pages_from_file(
+                        file_path, ver.source_document_content_type or ""
+                    )
                 chunks = chunk_pages(pages)
                 embeddings = embedder.embed_texts([c.content for c in chunks])
                 db.execute(delete(PolicyChunk).where(PolicyChunk.version_id == ver.id))

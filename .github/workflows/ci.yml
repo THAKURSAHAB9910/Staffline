@@ -47,6 +47,11 @@ jobs:
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
+      - name: Run PostgreSQL concurrency tests (must not skip)
+        run: |
+          pytest tests/test_postgres_concurrency.py -v --junitxml=pg_conc.xml
+          python -c "import xml.etree.ElementTree as ET; s=int(ET.parse('pg_conc.xml').getroot().find('testsuite').attrib['skipped']); assert s==0, f'Skipped {s} PostgreSQL concurrency tests'"
+          rm -f pg_conc.xml
       - name: Run backend tests against PostgreSQL 16
         run: pytest -v
 

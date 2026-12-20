@@ -1,6 +1,9 @@
+import csv
+import io
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -229,3 +232,75 @@ def get_staff_scd2_history(
             stmt = stmt.where(DimStaffHistory.department == scope_dept)
         rows = list(db.scalars(stmt).all())
     return [DimStaffHistoryOut.model_validate(r) for r in rows]
+
+
+def _safe_csv_cell(val: object) -> str:
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
+@router.get("/export")
+def export_analytics_csv(
+    department: str | None = Query(default=None),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    current_user: StaffProfile = Depends(require_roles(StaffRole.MANAGER, StaffRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    overview = get_analytics_overview(
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        current_user=current_user,
+        db=db,
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "snapshot_date",
+            "department",
+            "active_staff_count",
+            "scheduled_shifts_count",
+            "covered_shifts_count",
+            "scheduled_hours",
+            "recorded_hours",
+            "overtime_indicator_hours",
+            "approved_leave_requests_count",
+            "pending_approvals_count",
+            "verified_credentials_count",
+            "ready_staff_count",
+            "avg_approval_turnaround_hours",
+        ]
+    )
+    for pt in overview.daily_series:
+        writer.writerow(
+            [
+                _safe_csv_cell(pt.snapshot_date.isoformat()),
+                _safe_csv_cell(pt.department),
+                pt.active_staff_count,
+                pt.scheduled_shifts_count,
+                pt.covered_shifts_count,
+                pt.scheduled_hours,
+                pt.recorded_hours,
+                pt.overtime_indicator_hours,
+                pt.approved_leave_requests_count,
+                pt.pending_approvals_count,
+                pt.verified_credentials_count,
+                pt.ready_staff_count,
+                ""
+                if pt.avg_approval_turnaround_hours is None
+                else pt.avg_approval_turnaround_hours,
+            ]
+        )
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="staffline-analytics.csv"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
