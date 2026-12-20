@@ -213,6 +213,11 @@ export default function AssistantPage() {
           setVoiceNotice(
             "Microphone permission was denied. Allow microphone access or continue using text input."
           );
+        } else if (event.error === "network") {
+          setVoiceState("idle");
+          setVoiceNotice(
+            "Browser speech recognition service is unavailable in this browser or embedded webview (network error). Open in standard Chrome/Edge with microphone access, or type your question below."
+          );
         } else if (event.error !== "aborted") {
           setVoiceState("idle");
           setVoiceNotice(`Voice capture stopped (${event.error}). You can edit the text or retry.`);
