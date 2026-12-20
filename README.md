@@ -1,6 +1,17 @@
 # Staffline
 
-Staffline is a healthcare workforce workflow automation platform for staff profile management, credential verification, readiness evaluation, and permission-filtered workplace policy search.
+Staffline is a healthcare workforce workflow automation platform for staff profile management, credential verification, readiness evaluation, role-wise Workforce Copilot assistance, Workforce Risk Radar, and permission-filtered workplace policy search.
+
+## Live Deployments
+
+- **Live Web App (Vercel):** https://frontend-4okc.vercel.app
+- **Live Backend API (Render):** https://staffline-api.onrender.com (Health: `/health` · Readiness: `/ready` · OpenAPI Docs: `/docs`)
+- **Synthetic Demo Login Accounts** (Password: `StafflineDemo2026!`):
+  - **Admin:** `admin@staffline.local`
+  - **Department Manager (Emergency):** `manager.ed@staffline.local`
+  - **Department Manager (ICU):** `manager.icu@staffline.local`
+  - **Staff (Emergency):** `nurse.ed1@staffline.local` / `nurse.ed2@staffline.local`
+  - **Staff (ICU):** `tech.icu1@staffline.local`
 
 ## Operational Problem
 
