@@ -11,10 +11,17 @@ from app.models import (
     CredentialStatus,
     CredentialType,
     EmploymentStatus,
+    PolicyDocument,
+    PolicyProcessingStatus,
+    PolicySourceType,
+    PolicyVersion,
+    PolicyVersionStatus,
+    PolicyVisibilityScope,
     StaffCredential,
     StaffProfile,
     StaffRole,
 )
+from app.routers.policies import _process_version_pipeline
 from app.security import hash_password
 from app.services.audit import record_audit_event
 
@@ -231,6 +238,101 @@ def seed_database(db: Session) -> None:
     ]
     db.add_all(seeded_creds)
     db.flush()
+
+    # Seed policy documents (distinguishing public-domain attribution vs synthetic samples)
+    policy_specs = [
+        (
+            PolicyDocument(
+                code="POL-CDC-HYGIENE",
+                title="Healthcare Hand Hygiene & Standard Precautions Summary",
+                category="Infection Control",
+                description="Core hand hygiene and standard precautions guidance adapted from CDC public-domain healthcare infection control guidance.",
+                visibility_scope=PolicyVisibilityScope.ALL_STAFF,
+                department=None,
+                source_type=PolicySourceType.PUBLIC_ATTRIBUTION,
+                source_attribution="Centers for Disease Control and Prevention (CDC) — Guideline for Hand Hygiene in Health-Care Settings",
+                license_info="Public Domain (U.S. Government Work)",
+                created_by_id=by_code["STF-0001"].id,
+            ),
+            "cdc_hand_hygiene_summary.txt",
+            (
+                "# Section 1: Alcohol-Based Hand Rub\n"
+                "Healthcare personnel should use an alcohol-based hand rub for routine decontamination of hands "
+                "before having direct contact with patients, before donning sterile gloves, and after contact "
+                "with a patient's intact skin or medical equipment.\n\n"
+                "# Section 2: Soap and Water Indications\n"
+                "Wash hands with soap and water when hands are visibly soiled, contaminated with blood or body "
+                "fluids, or after caring for patients with suspected or confirmed Clostridioides difficile.\n"
+            ),
+        ),
+        (
+            PolicyDocument(
+                code="POL-ED-CRED-SOP",
+                title="Emergency Department Credential Renewal Procedure (Synthetic Sample)",
+                category="Workforce Compliance",
+                description="Synthetic sample department procedure describing credential renewal timelines for Emergency Department staff.",
+                visibility_scope=PolicyVisibilityScope.DEPARTMENT,
+                department="Emergency",
+                source_type=PolicySourceType.SYNTHETIC_SAMPLE,
+                source_attribution="Staffline Synthetic Demonstration Policy",
+                license_info="Synthetic Sample — Demonstration Only",
+                created_by_id=by_code["STF-0001"].id,
+            ),
+            "ed_credential_renewal_sample.txt",
+            (
+                "# Section 1: Renewal Lead Time\n"
+                "Emergency Department nursing staff must upload renewed BLS and RN licensure evidence at least "
+                "30 days prior to the recorded expiry date.\n\n"
+                "# Section 2: Verification Escalation\n"
+                "Submitted credentials remain in PENDING status until an authorized Emergency Department "
+                "manager completes review and records verification.\n"
+            ),
+        ),
+        (
+            PolicyDocument(
+                code="POL-MGR-AUDIT-SOP",
+                title="Manager Credential Audit & Escalation Guide (Synthetic Sample)",
+                category="Management Operations",
+                description="Synthetic sample manager-only guide for reviewing rejected or expired staff credentials.",
+                visibility_scope=PolicyVisibilityScope.MANAGERS_ONLY,
+                department=None,
+                source_type=PolicySourceType.SYNTHETIC_SAMPLE,
+                source_attribution="Staffline Synthetic Demonstration Policy",
+                license_info="Synthetic Sample — Demonstration Only",
+                created_by_id=by_code["STF-0001"].id,
+            ),
+            "manager_audit_guide_sample.txt",
+            (
+                "# Section 1: Rejection Documentation\n"
+                "Managers rejecting a credential submission must enter a clear, specific rejection reason "
+                "explaining what corrective evidence is required.\n"
+            ),
+        ),
+    ]
+
+    settings = get_settings()
+    settings.upload_path.mkdir(parents=True, exist_ok=True)
+    for pdoc, fname, body in policy_specs:
+        db.add(pdoc)
+        db.flush()
+        raw = body.encode("utf-8")
+        key = f"{uuid4().hex}.txt"
+        (settings.upload_path / key).write_bytes(raw)
+        pver = PolicyVersion(
+            document_id=pdoc.id,
+            version_number=1,
+            status=PolicyVersionStatus.ACTIVE,
+            processing_status=PolicyProcessingStatus.PENDING,
+            source_document_original_name=fname,
+            source_document_storage_key=key,
+            source_document_content_type="text/plain",
+            source_document_size_bytes=len(raw),
+            source_document_sha256=hashlib.sha256(raw).hexdigest(),
+            uploaded_by_id=by_code["STF-0001"].id,
+        )
+        db.add(pver)
+        db.flush()
+        _process_version_pipeline(db, pver)
 
     record_audit_event(
         db,

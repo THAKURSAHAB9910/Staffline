@@ -89,3 +89,26 @@ Stores revoked JWT `jti` identifiers for explicit sign-out invalidation (`0002_r
 | `staff_id` | Integer | Nullable FK -> `staff_profiles.id` (`CASCADE`), indexed |
 | `expires_at` | DateTime(tz) | Not null, indexed |
 | `revoked_at` | DateTime(tz) | Server default `now()` |
+
+### `policy_documents`
+Registers workforce policy documents, visibility scope, and source attribution (`0003_policy_intelligence`).
+
+| Column | Type | Constraints / Notes |
+| --- | --- | --- |
+| `id` | Integer | Primary key, autoincrement |
+| `code` | String(64) | Unique, not null, indexed |
+| `title` | String(200) | Not null |
+| `category` | String(100) | Not null, indexed |
+| `description` | Text | Not null |
+| `visibility_scope` | String(32) | `ALL_STAFF`, `DEPARTMENT`, `MANAGERS_ONLY`, `ADMIN_ONLY` |
+| `department` | String(100) | Nullable, indexed |
+| `source_type` | String(32) | `PUBLIC_ATTRIBUTION`, `INTERNAL_IMPORTED`, `SYNTHETIC_SAMPLE` |
+| `source_attribution` / `license_info` | String | Attribution and licensing metadata |
+
+### `policy_versions`
+Tracks versioned policy uploads, processing status (`PENDING`, `PROCESSING`, `READY`, `FAILED`), and archival.
+
+- Unique `(document_id, version_number)` and partial unique index `uq_active_policy_version` on `(document_id)` where `status = 'ACTIVE'`.
+
+### `policy_chunks`
+Stores extracted page/section chunks, prompt-injection flags, and 64-dimensional embeddings (`pgvector` `vector(64)` on PostgreSQL; JSON `Text` on SQLite).

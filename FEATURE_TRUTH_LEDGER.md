@@ -12,10 +12,12 @@ This ledger records only implemented, verified capabilities of Staffline.
 | Server-Side Readiness & Expiry | Implemented | `GET /api/staff/{id}/readiness` (`readiness.py`) | `/staff/[id]` | `test_lifecycle_readiness.py` |
 | Role-Based Access Control | Implemented | `security.py` dependencies on all protected routes | Role-aware navigation & route views | `test_auth_rbac.py` |
 | Append-Only Audit Trail | Implemented | `audit.py`, `GET /api/audit` (no update/delete routes) | `/audit` | `test_api_validation_audit.py`, Playwright E2E |
-| Synthetic Seed Data | Implemented | `backend/app/seed.py` | `/login` demo quick-fill | Executed locally with `python -m app.seed` |
+| Policy Ingestion, Versioning & Archival | Implemented | `policies.py`, `policy_pipeline.py`, `0003_policy_intelligence` | `/policies` | `test_policy_intelligence.py`, Playwright E2E |
+| Permission-Filtered Policy RAG & Citations | Implemented | `policy_rag.py`, `POST /api/policies/query` (`pgvector` on Postgres, JSON cosine fallback on SQLite) | `/policies` | `test_policy_intelligence.py`, Playwright E2E |
+| Synthetic Seed Data | Implemented | `backend/app/seed.py` | `/login`, `/policies` | Executed locally and in CI |
 
 ## Out of Scope / Not Implemented
 
 - Patient management, medical diagnosis, or autonomous hiring.
-- Policy Q&A, timesheets, shift scheduling, and leave requests.
-- Email/SMS notifications, SSO/OIDC integration, and background job queues.
+- Timesheets, shift scheduling, leave requests, and voice automation.
+- Live paid LLM API calls (deterministic grounded synthesis is used and labelled `deterministic_grounded`).

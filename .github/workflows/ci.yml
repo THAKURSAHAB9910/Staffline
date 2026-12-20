@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: staffline
           POSTGRES_PASSWORD: staffline_ci_password
@@ -55,7 +55,7 @@ jobs:
     needs: backend
     services:
       postgres:
-        image: postgres:16-alpine
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: staffline
           POSTGRES_PASSWORD: staffline_ci_password

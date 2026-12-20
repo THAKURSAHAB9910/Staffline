@@ -109,3 +109,65 @@ export interface AuditLog {
   details_json: string | null;
   created_at: string;
 }
+
+export type PolicyVisibilityScope = "ALL_STAFF" | "DEPARTMENT" | "MANAGERS_ONLY" | "ADMIN_ONLY";
+export type PolicySourceType = "PUBLIC_ATTRIBUTION" | "INTERNAL_IMPORTED" | "SYNTHETIC_SAMPLE";
+export type PolicyVersionStatus = "ACTIVE" | "ARCHIVED";
+export type PolicyProcessingStatus = "PENDING" | "PROCESSING" | "READY" | "FAILED";
+
+export interface PolicyVersion {
+  id: number;
+  document_id: number;
+  version_number: number;
+  status: PolicyVersionStatus;
+  processing_status: PolicyProcessingStatus;
+  processing_error: string | null;
+  chunk_count: number;
+  source_document_original_name: string | null;
+  source_document_content_type: string | null;
+  source_document_size_bytes: number | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PolicyDocument {
+  id: number;
+  code: string;
+  title: string;
+  category: string;
+  description: string;
+  visibility_scope: PolicyVisibilityScope;
+  department: string | null;
+  source_type: PolicySourceType;
+  source_attribution: string | null;
+  license_info: string | null;
+  active_version: PolicyVersion | null;
+  versions: PolicyVersion[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PolicyCitation {
+  document_id: number;
+  document_code: string;
+  document_title: string;
+  version_number: number;
+  page_number: number;
+  section_title: string | null;
+  chunk_id: number;
+  excerpt: string;
+  source_type: PolicySourceType;
+  source_attribution: string | null;
+  license_info: string | null;
+  score: number;
+}
+
+export interface PolicyQueryResponse {
+  query: string;
+  status: "ANSWERED" | "INSUFFICIENT_EVIDENCE";
+  generation_mode: string;
+  answer: string;
+  citations: PolicyCitation[];
+  injection_filtered_count: number;
+}

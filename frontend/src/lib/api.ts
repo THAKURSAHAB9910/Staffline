@@ -2,6 +2,11 @@ import type {
   AuditLog,
   CredentialStatus,
   CredentialType,
+  PolicyDocument,
+  PolicyQueryResponse,
+  PolicySourceType,
+  PolicyVersion,
+  PolicyVisibilityScope,
   StaffCredential,
   StaffReadiness,
   StaffRole,
@@ -208,5 +213,68 @@ export const api = {
   },
   listAuditLogs(limit = 100): Promise<AuditLog[]> {
     return request<AuditLog[]>(`/api/audit?limit=${limit}`);
+  },
+  listPolicies(includeArchived = false): Promise<PolicyDocument[]> {
+    return request<PolicyDocument[]>(
+      `/api/policies${includeArchived ? "?include_archived=true" : ""}`
+    );
+  },
+  registerPolicy(payload: {
+    code: string;
+    title: string;
+    category: string;
+    description: string;
+    visibility_scope: PolicyVisibilityScope;
+    department: string | null;
+    source_type: PolicySourceType;
+    source_attribution: string | null;
+    license_info: string | null;
+  }): Promise<PolicyDocument> {
+    return request<PolicyDocument>("/api/policies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  uploadPolicyVersion(docId: number, file: File): Promise<PolicyVersion> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<PolicyVersion>(`/api/policies/${docId}/versions`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  archivePolicyVersion(versionId: number): Promise<PolicyVersion> {
+    return request<PolicyVersion>(`/api/policies/versions/${versionId}/archive`, {
+      method: "POST",
+    });
+  },
+  reprocessPolicyVersion(versionId: number): Promise<PolicyVersion> {
+    return request<PolicyVersion>(`/api/policies/versions/${versionId}/reprocess`, {
+      method: "POST",
+    });
+  },
+  async downloadPolicyDocument(versionId: number, fallbackName: string): Promise<void> {
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/api/policies/versions/${versionId}/document`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Unable to download policy document (${res.status}).`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fallbackName || `policy-v${versionId}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+  queryPolicies(query: string, top_k = 4): Promise<PolicyQueryResponse> {
+    return request<PolicyQueryResponse>("/api/policies/query", {
+      method: "POST",
+      body: JSON.stringify({ query, top_k }),
+    });
   },
 };

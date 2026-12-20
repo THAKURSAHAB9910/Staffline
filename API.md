@@ -40,3 +40,14 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 ## Audit Trail
 
 - `GET /api/audit` — Lists append-only audit records (`ADMIN`: all; `MANAGER`: department-scoped staff and credential events; `STAFF`: `403 Forbidden`). No update or delete endpoints exist.
+
+## Policy Intelligence
+
+- `GET /api/policies` — Lists authorized policy documents (`?include_archived=true` for `ADMIN`).
+- `POST /api/policies` — Registers a policy document (`ADMIN` only).
+- `GET /api/policies/{doc_id}` — Returns an authorized policy document and its versions.
+- `POST /api/policies/{doc_id}/versions` — Uploads a `PDF` or `TXT` version (`ADMIN` only), archives any prior active version, and runs extraction, chunking, and embedding.
+- `POST /api/policies/versions/{version_id}/archive` — Archives an active policy version (`ADMIN` only).
+- `POST /api/policies/versions/{version_id}/reprocess` — Re-runs extraction, chunking, and embedding (`ADMIN` only).
+- `GET /api/policies/versions/{version_id}/document` — Downloads the private policy source file for authorized users.
+- `POST /api/policies/query` — Runs permission-filtered retrieval over `ACTIVE` + `READY` policies and returns a grounded answer (`generation_mode: deterministic_grounded`) with page/section citations or `INSUFFICIENT_EVIDENCE`.

@@ -36,4 +36,7 @@ Executed with Playwright against running backend and frontend servers:
 
 ## CI Execution
 
-`.github/workflows/ci.yml` runs Alembic migrations, `pytest -v`, `tsc --noEmit`, `npm run build`, and `npx playwright test` against a PostgreSQL 16 service container.
+`.github/workflows/ci.yml` runs three jobs on `push` and `pull_request` to `main`:
+1. `backend`: Ruff lint/format, Alembic `upgrade head` -> `downgrade base` -> `upgrade head`, and `pytest -v` against a PostgreSQL 16 service container.
+2. `frontend-and-e2e`: PostgreSQL 16 migration and synthetic seeding, `tsc --noEmit`, `npm run lint`, `npm run build`, and `npx playwright test` against live `uvicorn` and `next start` servers.
+3. `docker`: `docker compose config -q`, `docker build` for backend and frontend images, non-root `staffline` user verification, and `/var/lib/staffline/uploads` `0700` permission verification.

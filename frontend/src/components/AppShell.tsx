@@ -29,6 +29,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { href: `/staff/${user.id}`, label: "My Profile" },
     ...(user.role !== "STAFF" ? [{ href: "/reviews", label: "Review Queue" }] : []),
     { href: "/catalogue", label: "Credential Catalogue" },
+    { href: "/policies", label: "Policies" },
     ...(user.role !== "STAFF" ? [{ href: "/audit", label: "Audit Trail" }] : []),
   ];
 

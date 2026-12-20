@@ -14,6 +14,11 @@ ALLOWED_CONTENT_TYPES: dict[str, str] = {
     "text/plain": ".txt",
 }
 
+ALLOWED_POLICY_CONTENT_TYPES: dict[str, str] = {
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+}
+
 
 @dataclass(frozen=True)
 class StoredDocument:
@@ -58,13 +63,19 @@ def _validate_file_content(content_type: str, raw_bytes: bytes) -> None:
             ) from exc
 
 
-async def save_private_document(file: UploadFile) -> StoredDocument:
+async def save_private_document(
+    file: UploadFile,
+    *,
+    allowed_types: dict[str, str] | None = None,
+) -> StoredDocument:
     settings = get_settings()
+    permitted = allowed_types or ALLOWED_CONTENT_TYPES
     content_type = (file.content_type or "").split(";")[0].strip().lower()
-    if content_type not in ALLOWED_CONTENT_TYPES:
+    if content_type not in permitted:
+        allowed_labels = ", ".join(sorted({ext.lstrip(".").upper() for ext in permitted.values()}))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported document type. Allowed types: PDF, PNG, JPEG, TXT.",
+            detail=f"Unsupported document type. Allowed types: {allowed_labels}.",
         )
 
     raw_bytes = await file.read()
@@ -84,7 +95,7 @@ async def save_private_document(file: UploadFile) -> StoredDocument:
     upload_dir = settings.upload_path
     upload_dir.mkdir(parents=True, exist_ok=True)
 
-    ext = ALLOWED_CONTENT_TYPES[content_type]
+    ext = permitted[content_type]
     storage_key = f"{uuid4().hex}{ext}"
     target_path = (upload_dir / storage_key).resolve()
     if target_path.parent != upload_dir:

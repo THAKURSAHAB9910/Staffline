@@ -1,29 +1,35 @@
 # Staffline
 
-Staffline is a healthcare workforce workflow automation platform focused on staff profiles, credential catalogue management, evidence-backed credential verification, readiness evaluation, and auditability.
+Staffline is a healthcare workforce workflow automation platform for staff profile management, credential verification, readiness evaluation, and permission-filtered workplace policy search.
 
-It is not a patient-management system, medical diagnosis tool, or autonomous hiring system. Sensitive actions—such as verifying or rejecting workforce credentials—require authenticated, role-authorized human approval.
+## Operational Problem
 
-## Stack
+Healthcare organizations track time-sensitive clinical licenses, certifications, and department policies across multiple units. Missing evidence, unverified renewals, or outdated policy versions create operational compliance risk. Staffline enforces server-side verification workflows, department-scoped review permissions, immutable audit trails, and grounded policy retrieval.
+
+Staffline is not a patient-management system, medical diagnosis tool, or autonomous hiring system. Sensitive decisions require authenticated, role-authorized human approval.
+
+## Capabilities
+
+- **Staff Profiles & Directory**: Staff identifiers, work emails, departments, job roles, employment status (`ACTIVE`, `ON_LEAVE`, `SUSPENDED`, `TERMINATED`), and role assignments (`STAFF`, `MANAGER`, `ADMIN`).
+- **Credential Catalogue**: Configurable credential types, categories, verification requirements, readiness flags, and validity periods.
+- **Credential Lifecycle & Readiness**: Server-enforced state transitions (`PENDING`, `UNDER_REVIEW`, `VERIFIED`, `REJECTED`, `EXPIRED`), private source evidence uploads, resubmission of rejected/expired items, and server-side expiry/readiness evaluation.
+- **Policy Intelligence**: Admin-managed policy registration (`PDF`/`TXT`), versioned uploads with automatic archival of superseded active versions, text extraction with page/section metadata, deterministic chunking and vector indexing, permission-filtered retrieval, grounded answers with citations, insufficient-evidence responses, and reprocessing recovery.
+- **Audit Trail**: Append-only operational audit records for credential submissions, evidence uploads, verification decisions, policy operations, and administrative actions.
+
+## Technology & Architecture
 
 - **Frontend**: Next.js 14, React 18, TypeScript, Tailwind CSS
-- **Backend**: Python, FastAPI, Pydantic v2, SQLAlchemy 2, Alembic
-- **Database**: PostgreSQL 16 (with SQLite supported for local fallback when PostgreSQL is unavailable)
-- **Testing**: Pytest, Playwright
-- **Infrastructure & CI**: Docker, Docker Compose, GitHub Actions
+- **Backend**: Python, FastAPI, Pydantic v2, SQLAlchemy 2, Alembic, `pypdf`
+- **Database**: PostgreSQL 16 with `pgvector` (`pgvector/pgvector:pg16` in Docker/CI; SQLite fallback supported for local development without Docker)
+- **Testing & CI**: Pytest, Ruff, ESLint, Playwright, Docker, GitHub Actions
 
-## Implemented Scope
+See [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_MODEL.md](DATA_MODEL.md), and [API.md](API.md) for system design, schema, and endpoint details.
 
-- **Staff Profiles**: Unique staff codes, work emails, departments, job roles, employment status, access roles (`STAFF`, `MANAGER`, `ADMIN`), and timestamps.
-- **Credential Catalogue**: Configurable credential types, categories, verification requirements, readiness requirements, and validity periods.
-- **Staff Credentials & Lifecycle**: Server-enforced state machine (`PENDING`, `UNDER_REVIEW`, `VERIFIED`, `REJECTED`, `EXPIRED`), private source document uploads outside the public web root, and resubmission for rejected or expired items.
-- **Credential Readiness**: Server-side date evaluation distinguishing verified, pending, in-review, rejected, expired, and missing credentials without treating missing information as proof of non-compliance or reporting `READY` when required evidence is missing.
-- **Role-Based Access Control**: Backend-enforced ownership, department-scoped manager review (with self-verification blocked), and administrator-only configuration.
-- **Audit Trail**: Append-only audit records for credential submissions, document uploads, status transitions, and administrative changes.
+## Setup & Environment Configuration
 
-## Local Setup
+Copy `.env.example` to `.env` and adjust values as needed (`SECRET_KEY`, `DATABASE_URL`, `UPLOAD_DIR`, `CORS_ORIGINS`, `NEXT_PUBLIC_API_URL`):
 
-### Option 1: Docker Compose (PostgreSQL + Backend + Frontend)
+### Docker Compose
 
 ```bash
 cp .env.example .env
@@ -33,20 +39,19 @@ docker compose up --build
 - Frontend: `http://localhost:3000`
 - Backend API & OpenAPI docs: `http://localhost:8000/docs`
 
-### Option 2: Local Development (without Docker)
+### Local Development
 
 1. **Backend**:
    ```bash
    cd backend
    python -m venv .venv
-   # On Windows PowerShell:
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    alembic upgrade head
    python -m app.seed
    uvicorn app.main:app --reload --port 8000
    ```
-   By default, without `DATABASE_URL` set, the backend uses `sqlite:///./staffline_local.db` and stores uploaded evidence in `./private_uploads`. Set `DATABASE_URL` in `.env` to connect to PostgreSQL.
+   When `DATABASE_URL` is unset, the backend defaults to `sqlite:///./staffline_local.db` and `./private_uploads`.
 
 2. **Frontend**:
    ```bash
@@ -55,14 +60,33 @@ docker compose up --build
    npm run dev
    ```
 
-## Synthetic Demonstration Accounts
+## Database Migrations & Synthetic Seed Data
 
-Running `python -m app.seed` creates clearly labelled synthetic demonstration records (password: `StafflineDemo2026!`):
-
-- **Administrator**: `admin@staffline.local`
-- **Emergency Manager**: `manager.ed@staffline.local`
-- **ICU Manager**: `manager.icu@staffline.local`
-- **Emergency Staff**: `nurse.ed1@staffline.local`, `nurse.ed2@staffline.local`
-- **ICU Staff**: `tech.icu1@staffline.local`
+- Migrations live in `backend/alembic/versions/` (`0001_initial_schema`, `0002_revoked_tokens`, `0003_policy_intelligence`).
+- `python -m app.seed` creates clearly labelled synthetic staff accounts (password: `StafflineDemo2026!`) and sample policy documents (`PUBLIC_ATTRIBUTION` CDC hand-hygiene summary and `SYNTHETIC_SAMPLE` department SOPs):
+  - **Administrator**: `admin@staffline.local`
+  - **Emergency Manager**: `manager.ed@staffline.local`
+  - **ICU Manager**: `manager.icu@staffline.local`
+  - **Emergency Staff**: `nurse.ed1@staffline.local`, `nurse.ed2@staffline.local`
+  - **ICU Staff**: `tech.icu1@staffline.local`
 
 Do not use real employee or patient data in development or test environments.
+
+## Testing
+
+- **Backend**: `ruff check app tests`, `ruff format --check app tests`, `pytest -v` (in `backend/`).
+- **Frontend & E2E**: `npx tsc --noEmit`, `npm run lint`, `npm run build`, `npx playwright test` (in `frontend/`).
+
+See [TEST_STRATEGY.md](TEST_STRATEGY.md) and [CLAIM_VERIFICATION.md](CLAIM_VERIFICATION.md) for test coverage and verified results.
+
+## Security & Privacy Design
+
+- Salted `scrypt` password hashing, HS256 JWT bearer tokens with `jti` revocation (`POST /api/auth/logout`), and enforcement of `SUSPENDED`/`TERMINATED` account blocks.
+- Role- and department-scoped authorization on all backend endpoints, including private file downloads and policy retrieval before answer synthesis.
+- Private upload storage outside the web root with randomized UUID keys, magic-byte/UTF-8 content inspection, size limits, and `X-Content-Type-Options: nosniff` + `Content-Security-Policy: sandbox` download headers.
+
+## Known Technical Limitations
+
+- Policy retrieval currently uses a deterministic 64-dimensional hashed token/bigram embedding (`DeterministicHashEmbeddingProvider`) and deterministic grounded synthesis (`generation_mode: deterministic_grounded`) rather than a trained semantic embedding model or live external LLM.
+- Pattern-based prompt-injection filtering is defense-in-depth alongside treating retrieved text as untrusted data.
+- Full multi-container `docker compose up` runtime has not been verified end-to-end.
