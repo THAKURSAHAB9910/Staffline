@@ -642,3 +642,57 @@ export interface WhatIfSimulationResponse {
     reason: string;
   }>;
 }
+
+export interface AssistantWorkspaceTool {
+  name: string;
+  title: string;
+  description: string;
+  category: string;
+  permission_scope: "Personal" | "Department" | "Organization";
+}
+
+export interface AssistantSuggestedQuestion {
+  id: string;
+  title: string;
+  question: string;
+  workflow: AssistantWorkflowType;
+  category: string;
+}
+
+export interface AssistantWorkspaceMetric {
+  label: string;
+  value: string;
+  tone: "neutral" | "good" | "warn" | "critical";
+}
+
+export interface AssistantWorkspaceAlert {
+  severity: "HIGH" | "MEDIUM" | "LOW";
+  title: string;
+  detail: string;
+  href: string;
+}
+
+export interface AssistantWorkspace {
+  role: string;
+  role_label: string;
+  department: string;
+  full_name: string;
+  headline: string;
+  description: string;
+  availability_status: "ready";
+  generation_mode: string;
+  can_view_risk_radar: boolean;
+  can_simulate: boolean;
+  workflows: Array<{
+    value: AssistantWorkflowType;
+    label: string;
+    description: string;
+  }>;
+  authorized_tools: AssistantWorkspaceTool[];
+  suggested_questions: AssistantSuggestedQuestion[];
+  daily_brief: {
+    summary: string;
+    metrics: AssistantWorkspaceMetric[];
+    alerts: AssistantWorkspaceAlert[];
+  };
+}

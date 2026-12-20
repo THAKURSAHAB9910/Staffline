@@ -9,9 +9,11 @@ from app.schemas import (
     AssistantQueryRequest,
     AssistantQueryResponse,
     AssistantToolInfoOut,
+    AssistantWorkspaceOut,
 )
 from app.security import get_current_user
 from app.services.agent_orchestrator import (
+    build_assistant_workspace,
     confirm_agent_proposal,
     run_agent_workflow,
 )
@@ -70,6 +72,15 @@ _TOOL_CATALOG: list[tuple[str, str, set[StaffRole]]] = [
         {StaffRole.MANAGER, StaffRole.ADMIN},
     ),
 ]
+
+
+@router.get("/workspace", response_model=AssistantWorkspaceOut)
+def get_assistant_workspace(
+    current_user: StaffProfile = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AssistantWorkspaceOut:
+    data = build_assistant_workspace(db, actor=current_user)
+    return AssistantWorkspaceOut.model_validate(data)
 
 
 @router.get("/tools", response_model=list[AssistantToolInfoOut])

@@ -348,6 +348,7 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "get_authorized_shift_changes": EmptyArgs,
     "get_manager_approval_summary": EmptyArgs,
     "get_credential_readiness": ReadinessArgs,
+    "get_my_notifications": EmptyArgs,
     "run_workforce_risk_radar": RiskRadarArgs,
     "run_what_if_simulation": WhatIfArgs,
     "get_recent_audit_history": AuditArgs,
@@ -401,6 +402,8 @@ def execute_registered_tool(
             data = _tool_get_manager_approval_summary(db, actor, parsed_args)
         elif tool_name == "get_credential_readiness":
             data = _tool_get_credential_readiness(db, actor, parsed_args)
+        elif tool_name == "get_my_notifications":
+            data = _tool_get_my_notifications(db, actor, parsed_args)
         elif tool_name == "run_workforce_risk_radar":
             data = _tool_run_workforce_risk_radar(db, actor, parsed_args)
         elif tool_name == "run_what_if_simulation":
@@ -496,6 +499,10 @@ def _plan_deterministic_tools(
         return planned[:MAX_TOOL_CALLS]
 
     if workflow == "staff_self_service":
+        if any(w in q for w in ("attention", "today", "notification", "alert", "task", "action")):
+            planned.append(("get_my_notifications", {}))
+            planned.append(("get_credential_readiness", {"staff_id": actor.id}))
+            planned.append(("get_my_schedule", {}))
         if any(w in q for w in ("shift", "schedule", "swap", "change")):
             planned.append(("get_my_schedule", {}))
             planned.append(("get_authorized_shift_changes", {}))
@@ -503,7 +510,7 @@ def _plan_deterministic_tools(
             planned.append(("get_my_leave", {}))
         if any(w in q for w in ("timesheet", "hours", "break")):
             planned.append(("get_my_timesheets", {}))
-        if any(w in q for w in ("credential", "readiness", "license")):
+        if any(w in q for w in ("credential", "readiness", "license", "expir")):
             planned.append(("get_credential_readiness", {"staff_id": actor.id}))
         if any(w in q for w in ("policy", "rule", "protocol", "hygiene", "badge")):
             planned.append(("search_authorized_policies", {"query": query, "top_k": 3}))
@@ -513,6 +520,12 @@ def _plan_deterministic_tools(
         return planned[:MAX_TOOL_CALLS]
 
     # workforce_operations: general intent routing across authorized tools
+    if actor.role == StaffRole.STAFF and any(
+        w in q for w in ("attention", "today", "notification", "alert", "task", "brief")
+    ):
+        planned.append(("get_my_notifications", {}))
+        planned.append(("get_credential_readiness", {"staff_id": actor.id}))
+        planned.append(("get_my_schedule", {}))
     if actor.role != StaffRole.STAFF and any(
         w in q for w in ("what if", "unavailable", "simulat", "capacity")
     ):
@@ -667,6 +680,11 @@ def _synthesize_deterministic_answer(
                 f"Credential readiness ({rec.data.get('staff_code')}): {rec.data.get('overall_status')} "
                 f"({rec.data.get('verified_required_count')}/{rec.data.get('total_required_count')} required verified)."
             )
+        elif rec.tool_name == "get_my_notifications":
+            unread = rec.data.get("unread_count", 0)
+            latest = rec.data.get("notifications", [])
+            latest_txt = latest[0]["title"] if latest else "none"
+            parts.append(f"Unread notifications: {unread} (latest: {latest_txt}).")
         elif rec.tool_name == "run_workforce_risk_radar":
             d = rec.data
             parts.append(
@@ -961,4 +979,569 @@ def confirm_agent_proposal(
         "proposal_uid": prop.proposal_uid,
         "status": prop.status.value,
         "result": res,
+    }
+
+
+def _tool_get_my_notifications(
+    db: Session, actor: StaffProfile, _args: EmptyArgs
+) -> dict[str, Any]:
+    rows = list(
+        db.scalars(
+            select(Notification)
+            .where(Notification.recipient_id == actor.id)
+            .order_by(Notification.created_at.desc())
+            .limit(10)
+        ).all()
+    )
+    unread_count = sum(1 for row in rows if not row.is_read)
+    return {
+        "unread_count": unread_count,
+        "notifications": [
+            {
+                "id": row.id,
+                "title": row.title,
+                "message": row.message,
+                "is_read": row.is_read,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+_WORKSPACE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "search_authorized_policies",
+        "title": "Policy Search",
+        "description": "Search workplace policy documents filtered by your role and department.",
+        "category": "Policies",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+    {
+        "name": "get_my_schedule",
+        "title": "My Schedule",
+        "description": "View your upcoming and recent assigned shifts.",
+        "category": "Scheduling",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Personal",
+            StaffRole.ADMIN: "Personal",
+        },
+    },
+    {
+        "name": "get_my_leave",
+        "title": "My Leave & Balances",
+        "description": "Inspect your leave requests and configured entitlement balances.",
+        "category": "Leave",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Personal",
+            StaffRole.ADMIN: "Personal",
+        },
+    },
+    {
+        "name": "get_my_timesheets",
+        "title": "My Timesheets",
+        "description": "Review your timesheet submissions, hours, and approval statuses.",
+        "category": "Timesheets",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Personal",
+            StaffRole.ADMIN: "Personal",
+        },
+    },
+    {
+        "name": "get_authorized_shift_changes",
+        "title": "Shift Changes",
+        "description": "Track your shift-change requests or department swap queue.",
+        "category": "Scheduling",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+    {
+        "name": "get_credential_readiness",
+        "title": "Credential Readiness",
+        "description": "Check required credential status, expiry dates, and missing evidence.",
+        "category": "Credentials",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+    {
+        "name": "get_my_notifications",
+        "title": "Personal Notifications",
+        "description": "Inspect unread operational alerts and personal action reminders.",
+        "category": "Alerts",
+        "roles": {StaffRole.STAFF, StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.STAFF: "Personal",
+            StaffRole.MANAGER: "Personal",
+            StaffRole.ADMIN: "Personal",
+        },
+    },
+    {
+        "name": "get_manager_approval_summary",
+        "title": "Approval Queue",
+        "description": "Summarize pending credentials, leave requests, timesheets, and shift swaps.",
+        "category": "Approvals",
+        "roles": {StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+    {
+        "name": "run_workforce_risk_radar",
+        "title": "Workforce Risk Radar",
+        "description": "Detect expiring credentials, staffing gaps, leave overlaps, and readiness score.",
+        "category": "Risk Radar",
+        "roles": {StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+    {
+        "name": "run_what_if_simulation",
+        "title": "What-If Simulator",
+        "description": "Model staffing unavailability or capacity reductions without altering live data.",
+        "category": "Simulation",
+        "roles": {StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+    {
+        "name": "get_recent_audit_history",
+        "title": "Audit History",
+        "description": "Inspect recent authorized operational and verification audit events.",
+        "category": "Governance",
+        "roles": {StaffRole.MANAGER, StaffRole.ADMIN},
+        "scope_by_role": {
+            StaffRole.MANAGER: "Department",
+            StaffRole.ADMIN: "Organization",
+        },
+    },
+]
+
+
+def build_assistant_workspace(db: Session, *, actor: StaffProfile) -> dict[str, Any]:
+    settings = get_settings()
+    generation_mode = (
+        "llm"
+        if (settings.policy_llm_provider == "openai" and settings.policy_llm_api_key)
+        else "deterministic"
+    )
+    authorized_tools = [
+        {
+            "name": item["name"],
+            "title": item["title"],
+            "description": item["description"],
+            "category": item["category"],
+            "permission_scope": item["scope_by_role"][actor.role],
+        }
+        for item in _WORKSPACE_TOOL_DEFINITIONS
+        if actor.role in item["roles"]
+    ]
+
+    today = datetime.now(UTC).date()
+    if actor.role == StaffRole.STAFF:
+        upcoming_shifts = db.scalars(
+            select(Shift).where(
+                Shift.staff_id == actor.id,
+                Shift.status == ShiftStatus.SCHEDULED,
+                Shift.shift_date >= today,
+            )
+        ).all()
+        readiness = compute_staff_readiness(db, actor)
+        leave_balances = get_leave_balances(actor.id, year=today.year, current_user=actor, db=db)
+        configured_bal = [b for b in leave_balances if b.configured]
+        unread_notifs = (
+            db.query(Notification)
+            .filter(Notification.recipient_id == actor.id, Notification.is_read.is_(False))
+            .count()
+        )
+        pending_leave = (
+            db.query(LeaveRequest)
+            .filter(
+                LeaveRequest.staff_id == actor.id,
+                LeaveRequest.status == RequestDecisionStatus.PENDING,
+            )
+            .count()
+        )
+        pending_swaps = (
+            db.query(ShiftChangeRequest)
+            .filter(
+                ShiftChangeRequest.requester_id == actor.id,
+                ShiftChangeRequest.status == RequestDecisionStatus.PENDING,
+            )
+            .count()
+        )
+        bal_summary = (
+            f"{sum(b.remaining_days or 0 for b in configured_bal):.0f}d"
+            if configured_bal
+            else "Unconfigured"
+        )
+        alerts: list[dict[str, str]] = []
+        if readiness.overall_status != "READY":
+            alerts.append(
+                {
+                    "severity": "HIGH",
+                    "title": "Credential attention required",
+                    "detail": (
+                        f"Status is {readiness.overall_status} "
+                        f"({readiness.verified_required_count}/{readiness.total_required_count} required verified)."
+                    ),
+                    "href": "/dashboard",
+                }
+            )
+        if unread_notifs > 0:
+            alerts.append(
+                {
+                    "severity": "MEDIUM",
+                    "title": f"{unread_notifs} unread notification(s)",
+                    "detail": "Review operational updates or ask Copilot to summarize them.",
+                    "href": "/notifications",
+                }
+            )
+        if pending_leave > 0 or pending_swaps > 0:
+            alerts.append(
+                {
+                    "severity": "LOW",
+                    "title": "Pending workforce requests",
+                    "detail": f"{pending_leave} leave request(s) and {pending_swaps} shift-change request(s) awaiting review.",
+                    "href": "/leave" if pending_leave > 0 else "/schedule",
+                }
+            )
+
+        return {
+            "role": actor.role.value,
+            "role_label": "Employee",
+            "department": actor.department,
+            "full_name": actor.full_name,
+            "headline": "Employee Workforce Copilot",
+            "description": "Ask about your shifts, leave balances, timesheets, credential readiness, notifications, and workplace policies.",
+            "availability_status": "ready",
+            "generation_mode": generation_mode,
+            "can_view_risk_radar": False,
+            "can_simulate": False,
+            "workflows": [
+                {
+                    "value": "workforce_operations",
+                    "label": "Workforce Assistant",
+                    "description": "Query across your schedule, leave, timesheets, credentials, and policies.",
+                },
+                {
+                    "value": "staff_self_service",
+                    "label": "Self-Service",
+                    "description": "Inspect your upcoming shifts, leave balances, timesheets, and notifications.",
+                },
+                {
+                    "value": "policy_assistant",
+                    "label": "Policy Assistant",
+                    "description": "Ask policy questions grounded in authorized workplace documents.",
+                },
+            ],
+            "authorized_tools": authorized_tools,
+            "suggested_questions": [
+                {
+                    "id": "emp-attention",
+                    "title": "Daily Priorities",
+                    "question": "What requires my attention today?",
+                    "workflow": "staff_self_service",
+                    "category": "Alerts",
+                },
+                {
+                    "id": "emp-shifts",
+                    "title": "Upcoming Shifts",
+                    "question": "Show my upcoming shifts and shift-change requests.",
+                    "workflow": "staff_self_service",
+                    "category": "Scheduling",
+                },
+                {
+                    "id": "emp-leave",
+                    "title": "Leave & Timesheets",
+                    "question": "Check my leave balance and timesheet status.",
+                    "workflow": "staff_self_service",
+                    "category": "Leave",
+                },
+                {
+                    "id": "emp-policy",
+                    "title": "Policy Guidance",
+                    "question": "What are the credential renewal and hygiene policies?",
+                    "workflow": "policy_assistant",
+                    "category": "Policies",
+                },
+            ],
+            "daily_brief": {
+                "summary": (
+                    f"You have {len(upcoming_shifts)} upcoming shift(s), credential readiness is "
+                    f"{readiness.overall_status}, and {unread_notifs} unread notification(s)."
+                ),
+                "metrics": [
+                    {
+                        "label": "Upcoming Shifts",
+                        "value": str(len(upcoming_shifts)),
+                        "tone": "neutral",
+                    },
+                    {
+                        "label": "Readiness",
+                        "value": readiness.overall_status,
+                        "tone": "good" if readiness.overall_status == "READY" else "warn",
+                    },
+                    {
+                        "label": "Leave Remaining",
+                        "value": bal_summary,
+                        "tone": "neutral",
+                    },
+                    {
+                        "label": "Unread Alerts",
+                        "value": str(unread_notifs),
+                        "tone": "warn" if unread_notifs > 0 else "good",
+                    },
+                ],
+                "alerts": alerts,
+            },
+        }
+
+    scope_dept = actor.department if actor.role == StaffRole.MANAGER else None
+    radar = analyze_workforce_risks(db, department=scope_dept, horizon_days=14)
+    score = compute_department_readiness_score(db, department=scope_dept)
+    mgr_dash = get_manager_dashboard(current_user=actor, db=db)
+
+    pending_total = (
+        mgr_dash.pending_credentials_count
+        + mgr_dash.pending_leave_requests_count
+        + mgr_dash.pending_shift_changes_count
+        + mgr_dash.submitted_timesheets_count
+    )
+    findings = radar.get("findings", [])
+    alerts = [
+        {
+            "severity": f.get("severity", "MEDIUM"),
+            "title": f.get("title", "Operational finding"),
+            "detail": f.get("explanation", ""),
+            "href": "/reviews" if "CREDENTIAL" in f.get("category", "") else "/schedule",
+        }
+        for f in findings[:4]
+    ]
+
+    if actor.role == StaffRole.MANAGER:
+        return {
+            "role": actor.role.value,
+            "role_label": "Department Manager",
+            "department": actor.department,
+            "full_name": actor.full_name,
+            "headline": f"{actor.department} Operations Copilot",
+            "description": (
+                f"Department-scoped staffing readiness, pending approvals, risk radar, and What-If simulations for {actor.department}."
+            ),
+            "availability_status": "ready",
+            "generation_mode": generation_mode,
+            "can_view_risk_radar": True,
+            "can_simulate": True,
+            "workflows": [
+                {
+                    "value": "manager_decision_support",
+                    "label": "Manager Decision Support",
+                    "description": "Review department approvals, staffing gaps, risk radar, and simulations.",
+                },
+                {
+                    "value": "workforce_operations",
+                    "label": "Workforce Operations",
+                    "description": "Query across authorized department schedules, leave, and policies.",
+                },
+                {
+                    "value": "policy_assistant",
+                    "label": "Policy Assistant",
+                    "description": "Ask policy questions grounded in authorized workplace documents.",
+                },
+                {
+                    "value": "staff_self_service",
+                    "label": "My Self-Service",
+                    "description": "Inspect your own personal shifts, leave, and timesheets.",
+                },
+            ],
+            "authorized_tools": authorized_tools,
+            "suggested_questions": [
+                {
+                    "id": "mgr-gaps",
+                    "title": "Coverage & Risks",
+                    "question": "Which shifts have coverage gaps or staffing risks?",
+                    "workflow": "manager_decision_support",
+                    "category": "Risk Radar",
+                },
+                {
+                    "id": "mgr-approvals",
+                    "title": "Pending Approvals",
+                    "question": "Summarize pending approvals and leave conflicts in my department.",
+                    "workflow": "manager_decision_support",
+                    "category": "Approvals",
+                },
+                {
+                    "id": "mgr-whatif",
+                    "title": "What-If Simulation",
+                    "question": "What if 1 nurse is unavailable this week?",
+                    "workflow": "manager_decision_support",
+                    "category": "Simulation",
+                },
+                {
+                    "id": "mgr-creds",
+                    "title": "Credential Readiness",
+                    "question": "Which department credentials are expiring or pending verification?",
+                    "workflow": "manager_decision_support",
+                    "category": "Credentials",
+                },
+            ],
+            "daily_brief": {
+                "summary": (
+                    f"{actor.department} readiness score is {score['score']}/100. "
+                    f"{pending_total} pending approval(s) and {radar['total_findings']} active risk finding(s)."
+                ),
+                "metrics": [
+                    {
+                        "label": "Readiness Score",
+                        "value": f"{score['score']}/100",
+                        "tone": "good"
+                        if score["score"] >= 80
+                        else ("warn" if score["score"] >= 50 else "critical"),
+                    },
+                    {
+                        "label": "Pending Approvals",
+                        "value": str(pending_total),
+                        "tone": "warn" if pending_total > 0 else "good",
+                    },
+                    {
+                        "label": "Risk Findings",
+                        "value": str(radar["total_findings"]),
+                        "tone": "critical"
+                        if radar["high_severity_count"] > 0
+                        else ("warn" if radar["total_findings"] > 0 else "good"),
+                    },
+                    {
+                        "label": "Leave Overlaps",
+                        "value": str(mgr_dash.upcoming_leave_overlaps_count),
+                        "tone": "warn" if mgr_dash.upcoming_leave_overlaps_count > 0 else "good",
+                    },
+                ],
+                "alerts": alerts,
+            },
+        }
+
+    # ADMIN: organization-wide oversight, HR/credential compliance, audit history
+    recent_audit_count = db.query(AuditLog).count()
+    return {
+        "role": actor.role.value,
+        "role_label": "Administrator",
+        "department": actor.department,
+        "full_name": actor.full_name,
+        "headline": "Organization Workforce Copilot",
+        "description": (
+            "Organization-wide operational risks, department readiness, credential compliance, HR/onboarding oversight, and audit history."
+        ),
+        "availability_status": "ready",
+        "generation_mode": generation_mode,
+        "can_view_risk_radar": True,
+        "can_simulate": True,
+        "workflows": [
+            {
+                "value": "manager_decision_support",
+                "label": "Operations & Risk Oversight",
+                "description": "Analyze organization-wide risks, readiness, approvals, and simulations.",
+            },
+            {
+                "value": "workforce_operations",
+                "label": "Workforce Operations",
+                "description": "Query across authorized workforce operations, audit logs, and policies.",
+            },
+            {
+                "value": "policy_assistant",
+                "label": "Policy Assistant",
+                "description": "Ask policy questions grounded in authorized workplace documents.",
+            },
+            {
+                "value": "staff_self_service",
+                "label": "My Self-Service",
+                "description": "Inspect your own personal schedule, leave, and notifications.",
+            },
+        ],
+        "authorized_tools": authorized_tools,
+        "suggested_questions": [
+            {
+                "id": "adm-risks",
+                "title": "Critical Org Risks",
+                "question": "Which departments have critical operational risks?",
+                "workflow": "manager_decision_support",
+                "category": "Risk Radar",
+            },
+            {
+                "id": "adm-creds",
+                "title": "Expiring Credentials",
+                "question": "Which employee credentials are expiring or pending verification?",
+                "workflow": "manager_decision_support",
+                "category": "Credentials",
+            },
+            {
+                "id": "adm-audit",
+                "title": "Audit Oversight",
+                "question": "Summarize recent audit history and operational changes.",
+                "workflow": "manager_decision_support",
+                "category": "Governance",
+            },
+            {
+                "id": "adm-sim",
+                "title": "Capacity What-If",
+                "question": "What if capacity is reduced by 1 clinician?",
+                "workflow": "manager_decision_support",
+                "category": "Simulation",
+            },
+        ],
+        "daily_brief": {
+            "summary": (
+                f"Organization readiness score is {score['score']}/100. "
+                f"{radar['total_findings']} active risk finding(s), {pending_total} pending approval(s), "
+                f"and {recent_audit_count} recorded audit event(s)."
+            ),
+            "metrics": [
+                {
+                    "label": "Org Readiness",
+                    "value": f"{score['score']}/100",
+                    "tone": "good"
+                    if score["score"] >= 80
+                    else ("warn" if score["score"] >= 50 else "critical"),
+                },
+                {
+                    "label": "High Risk Alerts",
+                    "value": str(radar["high_severity_count"]),
+                    "tone": "critical" if radar["high_severity_count"] > 0 else "good",
+                },
+                {
+                    "label": "Pending Queue",
+                    "value": str(pending_total),
+                    "tone": "warn" if pending_total > 0 else "good",
+                },
+                {
+                    "label": "Audit Events",
+                    "value": str(recent_audit_count),
+                    "tone": "neutral",
+                },
+            ],
+            "alerts": alerts,
+        },
     }

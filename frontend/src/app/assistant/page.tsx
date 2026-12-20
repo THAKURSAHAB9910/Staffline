@@ -1,45 +1,38 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Bot,
+  Calendar,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  Info,
+  Mic,
+  MicOff,
+  RotateCcw,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Square,
+  Volume2,
+  Wrench,
+  XCircle,
+} from "lucide-react";
 import { AppShell } from "../../components/AppShell";
 import { useAuth } from "../../components/AuthProvider";
 import { ApiError, api } from "../../lib/api";
 import type {
   AssistantConfirmResponse,
   AssistantQueryResponse,
-  AssistantToolInfo,
+  AssistantSuggestedQuestion,
   AssistantWorkflowType,
-  DailyWorkforceBrief,
+  AssistantWorkspace,
 } from "../../lib/types";
-
-const WORKFLOW_OPTIONS: Array<{
-  value: AssistantWorkflowType;
-  label: string;
-  description: string;
-  managerOnly?: boolean;
-}> = [
-  {
-    value: "workforce_operations",
-    label: "Workforce Operations Assistant",
-    description: "Query across authorized workforce schedules, leave, timesheets, and policies.",
-  },
-  {
-    value: "policy_assistant",
-    label: "Policy Assistant",
-    description: "Ask policy questions grounded in authorized workplace documents with citations.",
-  },
-  {
-    value: "staff_self_service",
-    label: "Staff Self-Service Assistant",
-    description: "Inspect your own upcoming shifts, leave balances, timesheets, and shift changes.",
-  },
-  {
-    value: "manager_decision_support",
-    label: "Manager Decision Support",
-    description: "Summarize pending department approvals, leave overlaps, and credential readiness.",
-    managerOnly: true,
-  },
-];
 
 type VoiceInputState = "idle" | "listening" | "unsupported" | "denied";
 type SpeechPlaybackState = "idle" | "speaking" | "unsupported" | "error";
@@ -84,10 +77,43 @@ function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+function getCategoryIcon(category: string) {
+  const key = category.toLowerCase();
+  if (key.includes("risk")) return <AlertTriangle className="h-4 w-4 text-amber-600" />;
+  if (key.includes("schedul")) return <Calendar className="h-4 w-4 text-teal-600" />;
+  if (key.includes("policy") || key.includes("policies"))
+    return <FileText className="h-4 w-4 text-sky-600" />;
+  if (key.includes("approv") || key.includes("cred"))
+    return <ClipboardCheck className="h-4 w-4 text-emerald-600" />;
+  if (key.includes("sim")) return <Sliders className="h-4 w-4 text-indigo-600" />;
+  if (key.includes("govern") || key.includes("audit"))
+    return <ShieldCheck className="h-4 w-4 text-slate-700" />;
+  return <Sparkles className="h-4 w-4 text-teal-600" />;
+}
+
+function metricToneClasses(tone: "neutral" | "good" | "warn" | "critical") {
+  if (tone === "good") return "border-emerald-200 bg-emerald-50/70 text-emerald-900";
+  if (tone === "warn") return "border-amber-200 bg-amber-50/70 text-amber-900";
+  if (tone === "critical") return "border-rose-200 bg-rose-50/70 text-rose-900";
+  return "border-slate-200 bg-slate-50/80 text-slate-900";
+}
+
+function severityBadgeClasses(severity: "HIGH" | "MEDIUM" | "LOW") {
+  if (severity === "HIGH") return "bg-rose-100 text-rose-800 border-rose-200";
+  if (severity === "MEDIUM") return "bg-amber-100 text-amber-800 border-amber-200";
+  return "bg-sky-100 text-sky-800 border-sky-200";
+}
+
+function scopeBadgeClasses(scope: "Personal" | "Department" | "Organization") {
+  if (scope === "Organization") return "bg-indigo-50 text-indigo-700 border-indigo-200";
+  if (scope === "Department") return "bg-teal-50 text-teal-700 border-teal-200";
+  return "bg-slate-100 text-slate-700 border-slate-200";
+}
+
 export default function AssistantPage() {
   const { user } = useAuth();
-  const [tools, setTools] = useState<AssistantToolInfo[]>([]);
-  const [loadingTools, setLoadingTools] = useState(true);
+  const [workspace, setWorkspace] = useState<AssistantWorkspace | null>(null);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(true);
   const [workflow, setWorkflow] = useState<AssistantWorkflowType>("workforce_operations");
   const [query, setQuery] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -95,7 +121,6 @@ export default function AssistantPage() {
   const [response, setResponse] = useState<AssistantQueryResponse | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmResult, setConfirmResult] = useState<AssistantConfirmResponse | null>(null);
-  const [dailyBrief, setDailyBrief] = useState<DailyWorkforceBrief | null>(null);
 
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceInputState>("idle");
@@ -136,42 +161,30 @@ export default function AssistantPage() {
 
   useEffect(() => {
     let active = true;
-    setLoadingTools(true);
+    setLoadingWorkspace(true);
     api
-      .listAssistantTools()
+      .getAssistantWorkspace()
       .then((data) => {
-        if (active) {
-          setTools(data);
+        if (!active) return;
+        setWorkspace(data);
+        if (data.workflows.length > 0) {
+          setWorkflow(data.workflows[0].value);
         }
       })
       .catch((err) => {
         if (active) {
-          setError(err instanceof ApiError ? err.message : "Failed to load assistant tools.");
+          setError(err instanceof ApiError ? err.message : "Failed to load Copilot workspace.");
         }
       })
       .finally(() => {
         if (active) {
-          setLoadingTools(false);
+          setLoadingWorkspace(false);
         }
       });
     return () => {
       active = false;
     };
   }, []);
-
-  useEffect(() => {
-    if (!user || user.role === "STAFF") return;
-    api
-      .getDailyWorkforceBrief()
-      .then(setDailyBrief)
-      .catch(() => {
-        // Non-blocking brief load
-      });
-  }, [user]);
-
-  const visibleWorkflows = WORKFLOW_OPTIONS.filter(
-    (opt) => !opt.managerOnly || (user && user.role !== "STAFF")
-  );
 
   function startVoiceInput() {
     const Ctor = getSpeechRecognitionCtor();
@@ -228,30 +241,37 @@ export default function AssistantPage() {
         } else if (event.error === "network") {
           setVoiceState("idle");
           setVoiceNotice(
-            "Browser speech recognition service is unavailable in this browser or embedded webview (network error). Open in standard Chrome/Edge with microphone access, or type your question below."
+            "Browser speech recognition requires a network connection to your browser's speech service. Type or edit your question directly."
           );
-        } else if (event.error !== "aborted") {
+        } else {
           setVoiceState("idle");
-          setVoiceNotice(`Voice capture stopped (${event.error}). You can edit the text or retry.`);
+          setVoiceNotice(
+            `Voice input ended (${event.error || "no speech detected"}). You can edit the text box or try again.`
+          );
         }
+        setInterimTranscript("");
       };
       rec.onend = () => {
-        setInterimTranscript("");
-        setVoiceState((prev) => (prev === "denied" || prev === "unsupported" ? prev : "idle"));
         recognitionRef.current = null;
+        setInterimTranscript("");
+        setVoiceState((prev) => (prev === "denied" ? "denied" : "idle"));
       };
       recognitionRef.current = rec;
-      rec.start();
       setVoiceState("listening");
+      rec.start();
     } catch {
       setVoiceState("idle");
-      setVoiceNotice("Unable to start microphone capture. Please use text input.");
+      setVoiceNotice("Could not start voice capture. Use text input instead.");
     }
   }
 
   function stopVoiceInput() {
     if (recognitionRef.current) {
-      recognitionRef.current.stop();
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop failure
+      }
     }
     setVoiceState("idle");
     setInterimTranscript("");
@@ -260,27 +280,29 @@ export default function AssistantPage() {
   function cancelVoiceInput() {
     cancelledVoiceRef.current = true;
     if (recognitionRef.current) {
-      recognitionRef.current.abort();
-      recognitionRef.current = null;
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // ignore abort failure
+      }
     }
     setQuery(voiceBaseQueryRef.current);
     setInterimTranscript("");
     setVoiceState("idle");
-    setVoiceNotice("Voice input cancelled.");
+    setVoiceNotice("Voice capture cancelled.");
   }
 
   function stopSpeechPlayback() {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-    setSpeechState(ttsSupported ? "idle" : "unsupported");
+    setSpeechState((prev) => (prev === "unsupported" ? "unsupported" : "idle"));
   }
 
   function speakText(text: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       setTtsSupported(false);
       setSpeechState("unsupported");
-      setSpeechError("Text-to-speech playback is not supported in this browser.");
       return;
     }
     setSpeechError(null);
@@ -298,31 +320,42 @@ export default function AssistantPage() {
       window.speechSynthesis.speak(utterance);
     } catch {
       setSpeechState("error");
-      setSpeechError("Unable to start speech playback.");
+      setSpeechError("Speech playback is unavailable.");
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!query.trim() || loadingTools || submitting) return;
-    if (voiceState === "listening") {
-      stopVoiceInput();
-    }
-    stopSpeechPlayback();
-    setSubmitting(true);
+  async function executeQuery(targetWorkflow: AssistantWorkflowType, targetQuery: string) {
+    if (!targetQuery.trim() || submitting) return;
     setError(null);
     setConfirmResult(null);
+    setSubmitting(true);
+    stopSpeechPlayback();
     try {
-      const res = await api.queryAssistant({ workflow, query: query.trim() });
+      const res = await api.queryAssistant({
+        workflow: targetWorkflow,
+        query: targetQuery.trim(),
+      });
       setResponse(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Assistant request failed.");
+      setError(err instanceof ApiError ? err.message : "Assistant query failed.");
+      setResponse(null);
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleConfirmProposal(confirmed: boolean) {
+  async function handleQuery(e: React.FormEvent) {
+    e.preventDefault();
+    await executeQuery(workflow, query);
+  }
+
+  function handleSuggestedQuestion(sq: AssistantSuggestedQuestion) {
+    setWorkflow(sq.workflow);
+    setQuery(sq.question);
+    void executeQuery(sq.workflow, sq.question);
+  }
+
+  async function handleProposalDecision(confirmed: boolean) {
     if (!response?.proposed_action || confirming) return;
     setConfirming(true);
     setError(null);
@@ -332,415 +365,625 @@ export default function AssistantPage() {
         confirmed
       );
       setConfirmResult(res);
-      setResponse({
-        ...response,
-        proposed_action: {
-          ...response.proposed_action,
-          status: res.status,
-        },
-      });
+      setResponse((prev) =>
+        prev && prev.proposed_action
+          ? {
+              ...prev,
+              proposed_action: {
+                ...prev.proposed_action,
+                status: res.status,
+              },
+            }
+          : prev
+      );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to process action proposal.");
+      setError(err instanceof ApiError ? err.message : "Action confirmation failed.");
     } finally {
       setConfirming(false);
     }
   }
 
+  const roleBadgeLabel =
+    workspace?.role_label ??
+    (user?.role === "ADMIN" ? "Administrator" : user?.role === "MANAGER" ? "Department Manager" : "Employee");
+
   return (
     <AppShell>
       <div className="space-y-6">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-900">
-              Staffline Workforce Copilot
-            </h1>
-            <p className="text-sm text-slate-600">
-              Permission-checked operational copilot grounded in verified Staffline records,
-              Workforce Risk Radar, What-If simulations, and authorized policies.
-            </p>
-          </div>
-        </div>
+        {/* Top Copilot Header */}
+        <header className="relative overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-teal-500 via-emerald-500 to-sky-500" />
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
+                  <Bot className="h-3.5 w-3.5" />
+                  Staffline Workforce Copilot
+                </span>
+                <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-800">
+                  {roleBadgeLabel}
+                </span>
+                {(workspace?.department || user?.department) && (
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
+                    {workspace?.department || user?.department}
+                  </span>
+                )}
+              </div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                {workspace?.headline ?? "Workforce Copilot"}
+              </h1>
+              <p className="max-w-3xl text-sm text-slate-600">
+                {workspace?.description ??
+                  "Role-aware workforce intelligence grounded in verified Staffline records and authorized policies."}
+              </p>
+            </div>
 
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-6 lg:col-span-2">
-            <form
-              onSubmit={handleSubmit}
-              className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
-            >
-              <div className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="assistant-workflow"
-                    className="block text-sm font-medium text-slate-700"
-                  >
-                    Workflow
-                  </label>
-                  <select
-                    id="assistant-workflow"
-                    value={workflow}
-                    onChange={(e) => setWorkflow(e.target.value as AssistantWorkflowType)}
-                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
-                  >
-                    {visibleWorkflows.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {visibleWorkflows.find((w) => w.value === workflow)?.description}
-                  </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-900">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                <span>
+                  Assistant Ready ·{" "}
+                  {workspace?.generation_mode === "llm" ? "Live LLM" : "Grounded Baseline"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+          >
+            <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Main Two-Column Copilot Workspace */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Left / Main Assistant Workspace */}
+          <div className="space-y-6 lg:col-span-8">
+            {/* Prompt Composer Card */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+              <form onSubmit={handleQuery} className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="assistant-workflow"
+                      className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500"
+                    >
+                      Workflow
+                    </label>
+                    <select
+                      id="assistant-workflow"
+                      value={workflow}
+                      onChange={(e) => setWorkflow(e.target.value as AssistantWorkflowType)}
+                      className="w-full rounded-xl border border-slate-300 bg-slate-50/50 px-3 py-2.5 text-sm font-medium text-slate-900 transition focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                    >
+                      {(workspace?.workflows ?? [
+                        {
+                          value: "workforce_operations" as AssistantWorkflowType,
+                          label: "Workforce Operations Assistant",
+                          description: "Query across authorized workforce data.",
+                        },
+                      ]).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col justify-end">
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                      {workspace?.workflows.find((w) => w.value === workflow)?.description ??
+                        "Server-verified permissions apply to every tool call."}
+                    </div>
+                  </div>
                 </div>
 
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
                     <label
                       htmlFor="assistant-query"
-                      className="block text-sm font-medium text-slate-700"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-500"
                     >
-                      Question or Request (Editable Transcript)
+                      Question or Request
                     </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {voiceState === "listening" ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={stopVoiceInput}
-                            className="rounded border border-teal-700 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100"
-                          >
-                            Stop Recording
-                          </button>
-                          <button
-                            type="button"
-                            onClick={cancelVoiceInput}
-                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            Cancel Voice
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={startVoiceInput}
-                          disabled={!voiceSupported || submitting}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {voiceSupported ? "Start Voice Input" : "Voice Input Unsupported"}
-                        </button>
-                      )}
-                    </div>
+                    {voiceState === "listening" && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+                        Listening...
+                      </span>
+                    )}
                   </div>
                   <textarea
                     id="assistant-query"
                     rows={3}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Ask about your upcoming shifts, leave balance, department pending approvals, or workplace policies..."
-                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                    placeholder={
+                      user?.role === "STAFF"
+                        ? "Ask about your shifts, leave balance, timesheets, credentials, or workplace policies..."
+                        : "Ask about coverage risks, pending approvals, What-If simulations, audit history, or policies..."
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                   />
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-500">
-                      Voice status:{" "}
-                      <strong className="font-medium text-slate-700">{voiceState}</strong>
-                      {interimTranscript ? ` · Hearing: "${interimTranscript}"` : ""}
-                    </span>
-                    <span className="text-slate-500">
-                      Explicit click required; no background recording or raw audio storage.
-                    </span>
-                  </div>
-                  {voiceNotice && (
-                    <p role="status" className="mt-1.5 text-xs text-amber-800">
-                      {voiceNotice}
+                  {interimTranscript && (
+                    <p className="mt-1.5 text-xs text-teal-700">
+                      Live transcript: {interimTranscript}
                     </p>
                   )}
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {(user?.role === "STAFF"
-                    ? [
-                        "Show my upcoming shifts and leave",
-                        "What is my credential readiness?",
-                        "Which policy governs hand hygiene?",
-                      ]
-                    : [
-                        "What requires my attention today?",
-                        "What is the current readiness of my department?",
-                        "What would happen if a staff member became unavailable?",
-                        "What changed in the department recently?",
-                      ]
-                  ).map((prompt) => (
+                {/* Voice + Submit Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {voiceState === "listening" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={stopVoiceInput}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700"
+                        >
+                          <Square className="h-3.5 w-3.5" />
+                          Stop Voice Input
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelVoiceInput}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                        >
+                          <MicOff className="h-3.5 w-3.5" />
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={startVoiceInput}
+                        disabled={!voiceSupported}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:border-teal-400 hover:bg-teal-50/40 hover:text-teal-900 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Mic className="h-3.5 w-3.5 text-teal-600" />
+                        Start Voice Input
+                      </button>
+                    )}
+
+                    {query && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery("");
+                          setResponse(null);
+                          setConfirmResult(null);
+                          setError(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting || !query.trim() || loadingWorkspace}
+                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Sparkles className="h-4 w-4 text-emerald-300" />
+                    {submitting ? "Running Copilot..." : "Run Assistant"}
+                  </button>
+                </div>
+
+                {voiceNotice && (
+                  <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    {voiceNotice}
+                  </p>
+                )}
+              </form>
+            </section>
+
+            {/* Role-Specific Suggested Question Cards */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Suggested Questions for {roleBadgeLabel}
+                </h2>
+                <span className="text-xs text-slate-400">Click to run</span>
+              </div>
+
+              {loadingWorkspace ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {[1, 2, 3, 4].map((idx) => (
+                    <div
+                      key={idx}
+                      className="h-20 animate-pulse rounded-xl border border-slate-200 bg-slate-100/80"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(workspace?.suggested_questions ?? []).map((sq) => (
                     <button
-                      key={prompt}
+                      key={sq.id}
                       type="button"
-                      onClick={() => setQuery(prompt)}
-                      className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100"
+                      onClick={() => handleSuggestedQuestion(sq)}
+                      disabled={submitting}
+                      className="group flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition hover:border-teal-300 hover:bg-teal-50/30 disabled:opacity-60"
                     >
-                      {prompt}
+                      <div className="mt-0.5 rounded-lg border border-slate-200 bg-slate-50 p-2 transition group-hover:border-teal-200 group-hover:bg-white">
+                        {getCategoryIcon(sq.category)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900">{sq.title}</span>
+                          <span className="text-[11px] font-medium text-slate-400">
+                            {sq.category}
+                          </span>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-xs text-slate-600">{sq.question}</p>
+                      </div>
                     </button>
                   ))}
                 </div>
+              )}
+            </section>
 
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-slate-500">
-                    Bounded to at most 3 server-authorized tool calls per request.
-                  </span>
-                  <button
-                    type="submit"
-                    disabled={loadingTools || submitting || query.trim().length < 2}
-                    className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {submitting ? "Running workflow..." : "Run Assistant"}
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"
+            {/* Submitting Skeleton */}
+            {submitting && (
+              <section
+                aria-label="Loading assistant response"
+                className="space-y-3 rounded-2xl border border-teal-200/70 bg-white p-6 shadow-sm"
               >
-                {error}
-              </div>
+                <div className="h-4 w-48 animate-pulse rounded bg-slate-200" />
+                <div className="h-3 w-full animate-pulse rounded bg-slate-100" />
+                <div className="h-3 w-5/6 animate-pulse rounded bg-slate-100" />
+              </section>
             )}
 
-            {response && (
-              <div className="space-y-4">
-                <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                          response.status === "ANSWERED"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : response.status === "CONFLICTING_EVIDENCE"
-                              ? "bg-amber-50 text-amber-800"
-                              : "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {response.status}
-                      </span>
-                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                        Mode: {response.generation_mode}
-                      </span>
-                    </div>
-                    {response.fallback_reason && (
-                      <span className="text-xs text-amber-700">
-                        Fallback: {response.fallback_reason}
-                      </span>
-                    )}
-                  </div>
+            {/* Empty State before first query */}
+            {!submitting && !response && (
+              <section className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center">
+                <Bot className="mx-auto h-7 w-7 text-teal-600" />
+                <h3 className="mt-2 text-sm font-semibold text-slate-900">
+                  Ready to assist your {roleBadgeLabel.toLowerCase()} workflow
+                </h3>
+                <p className="mx-auto mt-1 max-w-md text-xs text-slate-600">
+                  Select a suggested question above or enter a request. Answers are grounded in
+                  verified Staffline records and your server-verified permissions.
+                </p>
+              </section>
+            )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
+            {/* Structured Assistant Response */}
+            {!submitting && response && (
+              <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                    <h2 className="text-base font-bold text-slate-900">
                       Assistant Summary (Synthesis)
                     </h2>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {speechState === "speaking" ? (
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        response.status === "ANSWERED"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-amber-200 bg-amber-50 text-amber-800"
+                      }`}
+                    >
+                      {response.status}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+                      Mode: {response.generation_mode}
+                    </span>
+                    {ttsSupported &&
+                      (speechState === "speaking" ? (
                         <button
                           type="button"
                           onClick={stopSpeechPlayback}
-                          className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-200"
                         >
+                          <Square className="h-3 w-3" />
                           Stop Speaking
                         </button>
                       ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => speakText(response.answer)}
-                            disabled={!ttsSupported}
-                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {ttsSupported ? "Read Response" : "Speech Playback Unsupported"}
-                          </button>
-                          {ttsSupported && (
-                            <button
-                              type="button"
-                              onClick={() => speakText(response.answer)}
-                              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              Replay
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => speakText(response.answer)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                        >
+                          <Volume2 className="h-3.5 w-3.5 text-teal-600" />
+                          Read Response
+                        </button>
+                      ))}
                   </div>
-                  {speechError && (
-                    <p role="status" className="mt-1 text-xs text-rose-700">
-                      {speechError}
-                    </p>
-                  )}
-                  <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                    {response.answer}
-                  </p>
                 </div>
 
+                {speechError && (
+                  <p className="text-xs text-amber-700">{speechError}</p>
+                )}
+
+                {response.fallback_reason && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>{response.fallback_reason}</span>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 text-sm leading-relaxed text-slate-800">
+                  {response.answer}
+                </div>
+
+                {/* Proposed Action Confirmation UI */}
                 {response.proposed_action && (
-                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-5 shadow-sm">
-                    <div className="flex items-start justify-between gap-4">
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div>
-                        <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
-                          Action Proposal ({response.proposed_action.status})
-                        </span>
-                        <h3 className="mt-2 text-sm font-semibold text-slate-900">
-                          {response.proposed_action.action_type}
-                        </h3>
-                        <p className="mt-1 text-sm text-slate-700">
+                        <p className="text-xs font-semibold uppercase tracking-wider text-teal-800">
+                          Proposed Action (Requires Confirmation)
+                        </p>
+                        <p className="mt-1 text-sm font-medium text-slate-900">
                           {response.proposed_action.summary}
                         </p>
+                        <p className="mt-0.5 text-xs text-slate-600">
+                          Status: {response.proposed_action.status}
+                        </p>
                       </div>
+                      {response.proposed_action.status === "PROPOSED" && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={confirming}
+                            onClick={() => handleProposalDecision(true)}
+                            className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            Confirm Action
+                          </button>
+                          <button
+                            type="button"
+                            disabled={confirming}
+                            onClick={() => handleProposalDecision(false)}
+                            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
                     </div>
-
-                    {response.proposed_action.status === "PROPOSED" && (
-                      <div className="mt-4 flex gap-3">
-                        <button
-                          type="button"
-                          disabled={confirming}
-                          onClick={() => handleConfirmProposal(true)}
-                          className="rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
-                        >
-                          {confirming ? "Processing..." : "Confirm & Execute"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={confirming}
-                          onClick={() => handleConfirmProposal(false)}
-                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    )}
-
                     {confirmResult && (
-                      <div className="mt-3 rounded border border-slate-200 bg-white p-3 text-xs text-slate-700">
-                        <span className="font-semibold">Decision recorded:</span>{" "}
-                        {confirmResult.status} — {JSON.stringify(confirmResult.result)}
-                      </div>
+                      <p className="mt-2 text-xs font-medium text-emerald-800">
+                        Action {confirmResult.status.toLowerCase()} cleanly.
+                      </p>
                     )}
                   </div>
                 )}
 
-                <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                  <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
+                {/* Verified Records (Tool Execution Evidence) */}
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                     Verified Records (Tool Execution Evidence)
-                  </h2>
+                  </h3>
                   {response.tools_executed.length === 0 ? (
-                    <p className="mt-2 text-sm text-slate-500">No tools were executed.</p>
+                    <p className="text-xs text-slate-500">No tool executions recorded.</p>
                   ) : (
-                    <div className="mt-3 space-y-3">
-                      {response.tools_executed.map((tool, idx) => (
+                    <div className="space-y-2">
+                      {response.tools_executed.map((exec, idx) => (
                         <div
-                          key={`${tool.tool_name}-${idx}`}
-                          className="rounded-md border border-slate-200 bg-slate-50 p-3"
+                          key={`${exec.tool_name}-${idx}`}
+                          className="rounded-xl border border-slate-200 bg-white p-3"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-xs font-semibold text-slate-800">
-                              {tool.tool_name}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-semibold text-slate-900">
+                              {exec.tool_name}
                             </span>
                             <span
-                              className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                                tool.status === "OK"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-rose-100 text-rose-800"
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                exec.status === "OK"
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : exec.status === "DENIED"
+                                    ? "bg-rose-50 text-rose-700"
+                                    : "bg-amber-50 text-amber-700"
                               }`}
                             >
-                              {tool.status}
+                              {exec.status}
                             </span>
                           </div>
-                          <p className="mt-1 text-xs text-slate-600">{tool.summary}</p>
+                          <p className="mt-1 text-xs text-slate-600">{exec.summary}</p>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
 
+                {/* Policy Citations */}
                 {response.citations.length > 0 && (
-                  <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                    <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-                      Policy Citations
-                    </h2>
-                    <div className="mt-3 space-y-2">
-                      {response.citations.map((cit, idx) => (
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Supporting Policy Citations
+                    </h3>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {response.citations.map((cit) => (
                         <div
-                          key={`${cit.chunk_id ?? "cit"}-${idx}`}
-                          className="rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"
+                          key={`${cit.document_id}-${cit.chunk_id}`}
+                          className="rounded-xl border border-sky-200/80 bg-sky-50/40 p-3 text-xs"
                         >
                           <div className="font-semibold text-slate-900">
-                            {cit.document_title ?? "Policy Document"}{" "}
-                            {cit.version_number ? `(v${cit.version_number})` : ""}
-                            {cit.page_number ? ` · Page ${cit.page_number}` : ""}
-                            {cit.section_title ? ` · ${cit.section_title}` : ""}
+                            {cit.document_title} ({cit.document_code} v{cit.version_number})
                           </div>
-                          {cit.excerpt && <p className="mt-1 text-slate-600">{cit.excerpt}</p>}
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {cit.section_title || "Policy excerpt"}
+                            {cit.page_number ? ` · Page ${cit.page_number}` : ""}
+                          </div>
+                          <p className="mt-1.5 line-clamp-3 text-slate-700">{cit.excerpt}</p>
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
-              </div>
+              </section>
             )}
           </div>
 
-          <aside className="space-y-4">
-            {dailyBrief && (
-              <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-5 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Daily Workforce Brief ({dailyBrief.department})
-                  </h2>
-                  <span className="rounded-full bg-teal-100 px-2 py-0.5 text-xs font-semibold text-teal-800">
-                    {dailyBrief.readiness_score}/100
-                  </span>
+          {/* Right Intelligence Sidebar */}
+          <aside className="space-y-6 lg:col-span-4">
+            {/* Daily Workforce Brief */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-teal-600" />
+                  <h2 className="text-sm font-bold text-slate-900">Daily Workforce Brief</h2>
                 </div>
-                <p className="mt-1 text-xs text-slate-600">
-                  {dailyBrief.critical_risks_count} high-severity risk(s) ·{" "}
-                  {dailyBrief.confirmed_conflicts_count} confirmed conflict(s)
-                </p>
-                {dailyBrief.recommended_next_actions.length > 0 && (
-                  <ul className="mt-3 list-disc space-y-1 pl-4 text-xs text-slate-700">
-                    {dailyBrief.recommended_next_actions.slice(0, 3).map((act, i) => (
-                      <li key={i}>{act}</li>
-                    ))}
-                  </ul>
-                )}
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                  {roleBadgeLabel}
+                </span>
               </div>
+
+              {loadingWorkspace ? (
+                <div className="mt-4 space-y-2.5">
+                  <div className="h-12 animate-pulse rounded-xl bg-slate-100" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="h-14 animate-pulse rounded-xl bg-slate-100" />
+                    <div className="h-14 animate-pulse rounded-xl bg-slate-100" />
+                  </div>
+                </div>
+              ) : workspace ? (
+                <div className="mt-3 space-y-4">
+                  <p className="text-xs leading-relaxed text-slate-600">
+                    {workspace.daily_brief.summary}
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {workspace.daily_brief.metrics.map((m) => (
+                      <div
+                        key={m.label}
+                        className={`rounded-xl border px-3 py-2.5 ${metricToneClasses(m.tone)}`}
+                      >
+                        <div className="text-[11px] font-medium opacity-80">{m.label}</div>
+                        <div className="mt-0.5 text-base font-bold tracking-tight">{m.value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {workspace.daily_brief.alerts.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Priority Alerts
+                      </div>
+                      {workspace.daily_brief.alerts.map((al, idx) => (
+                        <Link
+                          key={`${al.title}-${idx}`}
+                          href={al.href}
+                          className="block rounded-xl border border-slate-200 bg-slate-50/60 p-3 transition hover:border-teal-300 hover:bg-white"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900">{al.title}</span>
+                            <span
+                              className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${severityBadgeClasses(al.severity)}`}
+                            >
+                              {al.severity}
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[11px] text-slate-600">{al.detail}</p>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </section>
+
+            {/* What-If Simulator Entry Point (Authorized Roles Only) */}
+            {workspace?.can_simulate && (
+              <section className="rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-white to-indigo-50/50 p-5 shadow-sm">
+                <div className="flex items-center gap-2">
+                  <Sliders className="h-4 w-4 text-indigo-600" />
+                  <h2 className="text-sm font-bold text-slate-900">What-If Workforce Simulator</h2>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  Test hypothetical staff unavailability, leave overlaps, or capacity changes
+                  without altering live schedules.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() =>
+                      handleSuggestedQuestion({
+                        id: "quick-whatif",
+                        title: "What-If Simulation",
+                        question: "What if 1 nurse is unavailable this week?",
+                        workflow: "manager_decision_support",
+                        category: "Simulation",
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    Run Quick Simulation
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                  <Link
+                    href="/dashboard"
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    Risk Radar
+                  </Link>
+                </div>
+              </section>
             )}
-            <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">Authorized Tool Registry</h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Tools available to your role ({user?.role}). Server authorization is enforced on
-                every invocation.
+
+            {/* Authorized Tool Registry (Hides Unauthorized Tools) */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Wrench className="h-4 w-4 text-slate-700" />
+                  <h2 className="text-sm font-bold text-slate-900">Authorized Tools</h2>
+                </div>
+                <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800">
+                  {workspace?.authorized_tools.length ?? 0} Active
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Tools shown reflect your server-verified permissions.
               </p>
-              {loadingTools ? (
-                <p className="mt-3 text-xs text-slate-500">Loading tools...</p>
+
+              {loadingWorkspace ? (
+                <div className="mt-3 space-y-2">
+                  {[1, 2, 3].map((i) => (
+                    <div key={i} className="h-14 animate-pulse rounded-xl bg-slate-100" />
+                  ))}
+                </div>
               ) : (
-                <ul className="mt-3 space-y-2.5">
-                  {tools.map((tool) => (
-                    <li
+                <div className="mt-3 space-y-2">
+                  {(workspace?.authorized_tools ?? []).map((tool) => (
+                    <div
                       key={tool.name}
-                      className="rounded border border-slate-100 bg-slate-50 p-2.5 text-xs"
+                      className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-3"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-medium text-slate-800">{tool.name}</span>
+                        <span className="text-xs font-semibold text-slate-900">{tool.title}</span>
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                            tool.authorized
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-slate-200 text-slate-600"
-                          }`}
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${scopeBadgeClasses(tool.permission_scope)}`}
                         >
-                          {tool.authorized ? "Allowed" : "Restricted"}
+                          {tool.permission_scope}
                         </span>
                       </div>
-                      <p className="mt-1 text-slate-600">{tool.description}</p>
-                    </li>
+                      <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                        {tool.name}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-snug text-slate-600">
+                        {tool.description}
+                      </p>
+                    </div>
                   ))}
-                </ul>
+                </div>
               )}
-            </div>
+            </section>
           </aside>
         </div>
       </div>

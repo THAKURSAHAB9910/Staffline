@@ -19,9 +19,8 @@ test("manager views Risk Radar on dashboard, Daily Brief in Copilot, and runs Wh
   await expect(page.getByText("Staffline Workforce Copilot")).toBeVisible();
   await expect(page.getByText(/Daily Workforce Brief/)).toBeVisible();
 
-  await page.getByRole("button", { name: "What requires my attention today?" }).click();
-  await page.getByRole("button", { name: "Run Assistant" }).click();
-  await expect(page.getByText("run_workforce_risk_radar")).toBeVisible();
+  await page.getByRole("button", { name: /Coverage & Risks/ }).click();
+  await expect(page.getByText("run_workforce_risk_radar").first()).toBeVisible();
 
   await page.getByRole("link", { name: "Analytics" }).click();
   await expect(page).toHaveURL(/\/analytics/);

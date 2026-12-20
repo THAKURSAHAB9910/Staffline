@@ -76,6 +76,24 @@ docker compose up --build
 
 Do not use real employee or patient data in development or test environments.
 
+## Role & Permission Matrix
+
+| Capability | `STAFF` (Employee) | `MANAGER` (Department) | `ADMIN` (Organization) |
+| --- | --- | --- | --- |
+| Personal profile, shifts, leave, timesheets, notifications | Own records only | Own + department scope | All departments |
+| Credential submission & private evidence upload/download | Own credentials | Own + department staff | All staff |
+| Credential, leave, shift-change, timesheet approvals | Denied (`403`) | Department only (no self-approval) | All departments (no self-approval) |
+| Policy search & authorized document download | `ALL_STAFF` & own `DEPARTMENT` | + `MANAGERS_ONLY` | All visibility scopes + upload/archive/reindex |
+| Workforce Copilot (`/assistant`, `/api/assistant/workspace`) | Personal tools, brief & self-service | + Department Risk Radar, Approvals, What-If | + Organization-wide Risk Radar, Audit, What-If |
+| Risk Radar, Analytics, CSV Import & ETL | Denied (`403`) | Department Risk Radar & Analytics | Organization-wide + CSV Import & ETL |
+| Credential catalogue & staff creation/role config | Read-only | Read-only | Full management |
+
+## Demo Walkthrough
+
+1. **Employee (`nurse.ed1@staffline.local`)**: Sign in -> view `/dashboard` & `/staff/{id}` readiness -> submit or upload credential evidence -> query `/assistant` (`"What requires my attention today?"`) using text or voice input -> view `/schedule`, `/leave`, `/timesheets`, and `/notifications`.
+2. **Manager (`manager.ed@staffline.local`)**: Sign in -> inspect Emergency Risk Radar & Readiness Score on `/dashboard` -> review pending credentials/leave/timesheets/shift swaps on `/reviews` and `/approvals` -> run What-If simulations and Copilot decision support on `/assistant`.
+3. **Administrator (`admin@staffline.local`)**: Sign in -> manage credential types (`/catalogue`), staff onboarding & CSV ingestion/ETL (`/analytics`), policy uploads/reindexing (`/policies`), organization-wide Copilot (`/assistant`), and immutable audit history (`/audit`).
+
 ## Testing
 
 - **Backend**: `ruff check app tests`, `ruff format --check app tests`, `pytest -v` (in `backend/`).

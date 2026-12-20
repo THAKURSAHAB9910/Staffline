@@ -72,6 +72,7 @@ All endpoints except `/health` and `/api/auth/login` require a valid `Authorizat
 
 ## Workforce Assistant
 
+- `GET /api/assistant/workspace`: Returns the server-verified role-wise Copilot workspace (`STAFF` -> Employee, `MANAGER` -> Department Manager, `ADMIN` -> Administrator), omitting unauthorized tools and workflows, and including role-tailored suggested questions, KPIs, and alerts.
 - `GET /api/assistant/tools`: Lists registered assistant tools with role-based `authorized` flags for the current user.
 - `POST /api/assistant/query`: Executes one of four bounded workflows (`policy_assistant`, `staff_self_service`, `manager_decision_support` [Manager/Admin only], `workforce_operations`) with at most 3 server-authorized tool calls (`TOOL_TIMEOUT_SECONDS = 5.0`), returning `generation_mode` (`llm_grounded` or `deterministic_grounded`), verified tool outputs, policy citations, and optional `proposed_action`.
 - `POST /api/assistant/proposals/{proposal_uid}/confirm`: Explicitly confirms or declines a pending `AgentActionProposal` (`MARK_ALL_NOTIFICATIONS_READ` or `APPROVE_SHIFT_CHANGE`), revalidating actor ownership, role/department permissions, and current record state (`409` on replay).

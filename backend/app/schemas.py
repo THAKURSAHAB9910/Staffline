@@ -881,3 +881,60 @@ class GoogleFormApplyOut(BaseModel):
     credentials_assigned: int
     skipped_rows: int
     category_summary: dict[str, int]
+
+
+class AssistantWorkspaceToolOut(BaseModel):
+    name: str
+    title: str
+    description: str
+    category: str
+    permission_scope: Literal["Personal", "Department", "Organization"]
+
+
+class AssistantSuggestedQuestionOut(BaseModel):
+    id: str
+    title: str
+    question: str
+    workflow: Literal[
+        "policy_assistant",
+        "staff_self_service",
+        "manager_decision_support",
+        "workforce_operations",
+    ]
+    category: str
+
+
+class AssistantWorkspaceMetricOut(BaseModel):
+    label: str
+    value: str
+    tone: Literal["neutral", "good", "warn", "critical"] = "neutral"
+
+
+class AssistantWorkspaceAlertOut(BaseModel):
+    severity: Literal["HIGH", "MEDIUM", "LOW"]
+    title: str
+    detail: str
+    href: str
+
+
+class AssistantWorkspaceBriefOut(BaseModel):
+    summary: str
+    metrics: list[AssistantWorkspaceMetricOut]
+    alerts: list[AssistantWorkspaceAlertOut]
+
+
+class AssistantWorkspaceOut(BaseModel):
+    role: str
+    role_label: str
+    department: str
+    full_name: str
+    headline: str
+    description: str
+    availability_status: Literal["ready"] = "ready"
+    generation_mode: str
+    can_view_risk_radar: bool
+    can_simulate: bool
+    workflows: list[dict[str, str]]
+    authorized_tools: list[AssistantWorkspaceToolOut]
+    suggested_questions: list[AssistantSuggestedQuestionOut]
+    daily_brief: AssistantWorkspaceBriefOut

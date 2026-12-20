@@ -411,3 +411,132 @@ def test_proposal_explicit_confirmation_replay_prevention_and_audit(client: Test
     audit_actions = set(db.scalars(select(AuditLog.action)).all())
     assert "AGENT_ACTION_CONFIRMED" in audit_actions
     assert "AGENT_ACTION_DECLINED" in audit_actions
+
+
+def test_role_wise_copilot_workspace_and_tool_isolation(client: TestClient, db, actors):
+    from app.models import Notification
+
+    staff_ed1 = actors["staff_ed1"]
+    staff_icu1 = actors["staff_icu1"]
+    mgr_ed = actors["mgr_ed"]
+    admin = actors["admin"]
+
+    # Unauthenticated workspace access is rejected
+    unauth_ws = client.get("/api/assistant/workspace")
+    assert unauth_ws.status_code == 401
+
+    # Seed notifications for both ED and ICU staff to verify strict recipient isolation
+    db.add(
+        Notification(
+            recipient_id=staff_icu1.id,
+            event_type="CREDENTIAL_REMINDER",
+            title="ICU Private Alert",
+            message="ICU-only secret notice",
+            entity_type="credential",
+            entity_id="0",
+            is_read=False,
+        )
+    )
+    db.add(
+        Notification(
+            recipient_id=staff_ed1.id,
+            event_type="CREDENTIAL_REMINDER",
+            title="ED Renewal Reminder",
+            message="Renew BLS before expiry",
+            entity_type="credential",
+            entity_id="0",
+            is_read=False,
+        )
+    )
+    db.commit()
+
+    # 1. Employee (STAFF) workspace: only personal tools, no simulator/risk radar, no manager workflow
+    staff_ws = client.get("/api/assistant/workspace", headers=auth_headers(staff_ed1))
+    assert staff_ws.status_code == 200
+    s_body = staff_ws.json()
+    assert s_body["role"] == "STAFF"
+    assert s_body["role_label"] == "Employee"
+    assert s_body["can_simulate"] is False
+    assert s_body["can_view_risk_radar"] is False
+    s_tools = {t["name"]: t for t in s_body["authorized_tools"]}
+    assert "get_my_notifications" in s_tools
+    assert "get_my_schedule" in s_tools
+    assert "get_manager_approval_summary" not in s_tools
+    assert "run_workforce_risk_radar" not in s_tools
+    assert "run_what_if_simulation" not in s_tools
+    assert all(w["value"] != "manager_decision_support" for w in s_body["workflows"])
+    assert any(
+        sq["question"] == "What requires my attention today?"
+        for sq in s_body["suggested_questions"]
+    )
+    unread_metric = next(
+        m for m in s_body["daily_brief"]["metrics"] if m["label"] == "Unread Alerts"
+    )
+    assert unread_metric["value"] == "1"
+
+    # Employee attention query routes to personal notifications/readiness/schedule without ICU leak
+    staff_q = client.post(
+        "/api/assistant/query",
+        headers=auth_headers(staff_ed1),
+        json={"workflow": "staff_self_service", "query": "What requires my attention today?"},
+    )
+    assert staff_q.status_code == 200
+    assert staff_q.json()["status"] == "ANSWERED"
+    assert "ICU Private Alert" not in staff_q.json()["answer"]
+    assert "ED Renewal Reminder" in staff_q.json()["answer"]
+    executed_names = [t["tool_name"] for t in staff_q.json()["tools_executed"]]
+    assert "get_my_notifications" in executed_names
+    assert "get_credential_readiness" in executed_names
+
+    # Direct invocation of manager/admin tools as STAFF is rejected
+    for restricted_tool in (
+        "run_workforce_risk_radar",
+        "run_what_if_simulation",
+        "get_recent_audit_history",
+    ):
+        denied_rec, _ = execute_registered_tool(
+            db, actor=staff_ed1, tool_name=restricted_tool, raw_args={}
+        )
+        assert denied_rec.status == "DENIED"
+
+    # 2. Department Manager (MANAGER) workspace: department-scoped tools and Risk Radar (no ICU leak)
+    mgr_ws = client.get("/api/assistant/workspace", headers=auth_headers(mgr_ed))
+    assert mgr_ws.status_code == 200
+    m_body = mgr_ws.json()
+    assert m_body["role"] == "MANAGER"
+    assert m_body["role_label"] == "Department Manager"
+    assert m_body["department"] == "Emergency"
+    assert m_body["can_simulate"] is True
+    assert m_body["can_view_risk_radar"] is True
+    m_tools = {t["name"]: t for t in m_body["authorized_tools"]}
+    assert m_tools["run_workforce_risk_radar"]["permission_scope"] == "Department"
+    assert m_tools["get_manager_approval_summary"]["permission_scope"] == "Department"
+    assert any(w["value"] == "manager_decision_support" for w in m_body["workflows"])
+    for alert in m_body["daily_brief"]["alerts"]:
+        assert "ICU" not in alert["detail"]
+
+    # 3. Administrator (ADMIN) workspace: organization-wide oversight
+    adm_ws = client.get("/api/assistant/workspace", headers=auth_headers(admin))
+    assert adm_ws.status_code == 200
+    a_body = adm_ws.json()
+    assert a_body["role"] == "ADMIN"
+    assert a_body["role_label"] == "Administrator"
+    assert a_body["can_simulate"] is True
+    assert a_body["can_view_risk_radar"] is True
+    a_tools = {t["name"]: t for t in a_body["authorized_tools"]}
+    assert a_tools["run_workforce_risk_radar"]["permission_scope"] == "Organization"
+    assert a_tools["get_recent_audit_history"]["permission_scope"] == "Organization"
+    assert any(
+        "critical operational risks" in sq["question"] for sq in a_body["suggested_questions"]
+    )
+
+    adm_q = client.post(
+        "/api/assistant/query",
+        headers=auth_headers(admin),
+        json={
+            "workflow": "manager_decision_support",
+            "query": "Which departments have critical operational risks?",
+        },
+    )
+    assert adm_q.status_code == 200
+    assert adm_q.json()["status"] == "ANSWERED"

@@ -3,6 +3,7 @@ import type {
   AssistantConfirmResponse,
   AssistantQueryResponse,
   AssistantToolInfo,
+  AssistantWorkspace,
   AssistantWorkflowType,
   AuditLog,
   CredentialStatus,
@@ -647,6 +648,9 @@ export const api = {
   getDailyWorkforceBrief(department?: string): Promise<DailyWorkforceBrief> {
     const qs = department ? `?department=${encodeURIComponent(department)}` : "";
     return request<DailyWorkforceBrief>(`/api/risk-radar/brief${qs}`);
+  },
+  getAssistantWorkspace(): Promise<AssistantWorkspace> {
+    return request<AssistantWorkspace>("/api/assistant/workspace");
   },
   runWhatIfSimulation(payload: {
     scenario_type: WhatIfScenarioType;
