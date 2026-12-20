@@ -764,12 +764,94 @@ _GFORM_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _extract_gform_field(row: dict[str, str], field: str) -> str:
-    lowered = {k.strip().lower(): (v.strip() if v is not None else "") for k, v in row.items() if k}
-    for alias in _GFORM_ALIASES.get(field, (field,)):
-        if alias in lowered and lowered[alias]:
-            return lowered[alias]
-    return ""
+def _resolve_header_map(
+    sample_keys: list[str],
+    aliases_map: dict[str, tuple[str, ...]],
+) -> dict[str, str | None]:
+    lowered_to_orig = {k.strip().lower(): k for k in sample_keys if k}
+    resolved: dict[str, str | None] = {}
+    for field, aliases in aliases_map.items():
+        matched_key = None
+        for alias in aliases:
+            if alias in lowered_to_orig:
+                matched_key = lowered_to_orig[alias]
+                break
+        resolved[field] = matched_key
+    return resolved
+
+
+_PUBLIC_WORKFORCE_ALIASES: dict[str, tuple[str, ...]] = {
+    "county": (
+        "cnty_name",
+        "county_name",
+        "county",
+        "common county name",
+        "county name",
+        "cnty_name_st_abbrev",
+    ),
+    "state": ("st_abbrev", "common state abbr", "state", "st_name", "state name", "state_abbr"),
+    "fips": ("fips_st_cnty", "cnty_fips", "fips", "hpsa id", "hpsa source id", "provnum", "ccn"),
+    "facility": (
+        "hpsa name",
+        "hpsa_name",
+        "provname",
+        "facility name",
+        "organization",
+        "site name",
+    ),
+    "discipline": (
+        "discipline class description",
+        "discipline",
+        "speciality",
+        "specialty",
+        "provider type",
+    ),
+}
+
+
+def _clean_slug(raw: str, max_len: int = 24) -> str:
+    chars = [ch.lower() if ch.isalnum() else "-" for ch in raw.strip()]
+    slug = "".join(chars).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return slug[:max_len].strip("-") or "row"
+
+
+def _extract_public_workforce_fallback(
+    raw: dict[str, str],
+    pub_map: dict[str, str | None],
+    idx: int,
+) -> tuple[str, str, str, str, str, str] | None:
+    def _get(field: str) -> str:
+        orig_key = pub_map.get(field)
+        if not orig_key:
+            return ""
+        val = raw.get(orig_key)
+        return val.strip() if val is not None else ""
+
+    county = _get("county")
+    state = _get("state")
+    fips = _get("fips")
+    facility = _get("facility")
+    discipline = _get("discipline")
+
+    if not any([county, fips, facility]):
+        return None
+
+    loc_label = ", ".join(p for p in [county, state] if p) or facility or f"Unit {idx}"
+    full_name = f"{facility or loc_label} Workforce Lead"[:150]
+    code_seed = _clean_slug(fips or loc_label, max_len=18).upper().replace("-", "")
+    staff_code = f"HRSA-{code_seed}"[:32]
+    email_slug = _clean_slug(f"{fips or ''}-{county}-{state}-{facility}", max_len=36)
+    email = f"hrsa.{email_slug}@staffline.local"
+    department = (discipline or f"{state or 'Regional'} Operations").strip()[:100]
+    if len(department) < 2:
+        department = "Workforce Operations"
+    job_role = (
+        f"{discipline} Coordinator".strip() if discipline else "Regional Workforce Coordinator"
+    )[:100]
+    note = f"Derived from public HRSA/CMS aggregate row ({loc_label}) — synthetic Staffline demo record."
+    return email, full_name, staff_code, department, job_role, note
 
 
 def _build_google_form_preview_rows(
@@ -808,6 +890,17 @@ def _build_google_form_preview_rows(
         if ct:
             active_creds_by_staff.setdefault(sc.staff_id, set()).add(ct.code)
 
+    sample_keys = list(raw_rows[0].keys()) if raw_rows else []
+    std_map = _resolve_header_map(sample_keys, _GFORM_ALIASES)
+    pub_map = _resolve_header_map(sample_keys, _PUBLIC_WORKFORCE_ALIASES)
+
+    def _fast_field(raw: dict[str, str], field: str) -> str:
+        orig_key = std_map.get(field)
+        if not orig_key:
+            return ""
+        val = raw.get(orig_key)
+        return val.strip() if val is not None else ""
+
     category_counts: dict[str, int] = {
         "NEW_APPLICANT_ONBOARDING": 0,
         "EXISTING_STAFF_CREDENTIAL_ASSIGNMENT": 0,
@@ -820,13 +913,27 @@ def _build_google_form_preview_rows(
     next_seq = len(existing_staff) + 1
 
     for idx, raw in enumerate(raw_rows, start=2):
-        email = _extract_gform_field(raw, "work_email").lower()
-        full_name = _extract_gform_field(raw, "full_name")
-        staff_code = _extract_gform_field(raw, "staff_code").upper()
-        department = _extract_gform_field(raw, "department") or "Emergency"
-        job_role = _extract_gform_field(raw, "job_role") or "Clinical Staff"
-        raw_cred = _extract_gform_field(raw, "credential_code")
-        notes = _extract_gform_field(raw, "notes") or None
+        email = _fast_field(raw, "work_email").lower()
+        full_name = _fast_field(raw, "full_name")
+        staff_code = _fast_field(raw, "staff_code").upper()
+        department = _fast_field(raw, "department")
+        job_role = _fast_field(raw, "job_role")
+        raw_cred = _fast_field(raw, "credential_code")
+        notes = _fast_field(raw, "notes") or None
+
+        if not email or "@" not in email or not full_name:
+            pub = _extract_public_workforce_fallback(raw, pub_map, idx)
+            if pub is not None:
+                p_email, p_name, p_code, p_dept, p_role, p_note = pub
+                email = email if (email and "@" in email) else p_email
+                full_name = full_name or p_name
+                staff_code = staff_code or p_code
+                department = department or p_dept
+                job_role = job_role or p_role
+                notes = notes or p_note
+
+        department = department or "Emergency"
+        job_role = job_role or "Clinical Staff"
 
         if not email or "@" not in email or not full_name:
             category_counts["INVALID"] += 1

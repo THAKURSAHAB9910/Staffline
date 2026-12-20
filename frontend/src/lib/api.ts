@@ -71,11 +71,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-    cache: "no-store",
-  });
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 60000) : null;
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      cache: "no-store",
+      signal: init.signal ?? controller?.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ApiError(504, "Request timed out while waiting for the server.");
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
@@ -85,6 +98,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         detail = data.detail;
       } else if (Array.isArray(data?.detail)) {
         detail = data.detail.map((d: { msg?: string }) => d.msg || JSON.stringify(d)).join("; ");
+      } else if (data?.detail && typeof data.detail === "object") {
+        const msg = typeof data.detail.message === "string" ? data.detail.message : detail;
+        const firstErr =
+          Array.isArray(data.detail.errors) && data.detail.errors[0]
+            ? ` (Row ${data.detail.errors[0].row ?? "?"}: ${data.detail.errors[0].error ?? ""})`
+            : "";
+        detail = `${msg}${firstErr}`;
       }
     } catch {
       // ignore non-json error body

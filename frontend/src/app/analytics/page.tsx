@@ -22,6 +22,25 @@ function formatRate(val: number | null): string {
   return `${Math.round(val * 100)}%`;
 }
 
+const MAX_CSV_UPLOAD_BYTES = 10 * 1024 * 1024;
+const SAFE_SAMPLE_SLICE_BYTES = 8 * 1024 * 1024;
+const SAFE_SAMPLE_MAX_ROWS = 250;
+
+async function extractSafeCsvSample(file: File): Promise<File> {
+  const chunkText = await file.slice(0, SAFE_SAMPLE_SLICE_BYTES).text();
+  const lines = chunkText.split(/\r?\n/);
+  // Drop trailing partial line if sliced mid-file
+  if (file.size > SAFE_SAMPLE_SLICE_BYTES && lines.length > 1) {
+    lines.pop();
+  }
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length < 2) {
+    throw new Error("Could not find at least one header row and one data row in the first 8 MB.");
+  }
+  const sampled = nonEmpty.slice(0, SAFE_SAMPLE_MAX_ROWS + 1).join("\n") + "\n";
+  return new File([sampled], `sample_${file.name}`, { type: "text/csv" });
+}
+
 export default function AnalyticsPage() {
   const { user } = useAuth();
   const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
@@ -42,6 +61,7 @@ export default function AnalyticsPage() {
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const [importResult, setImportResult] = useState<DataImportJob | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
 
   const [gformFile, setGformFile] = useState<File | null>(null);
@@ -49,6 +69,7 @@ export default function AnalyticsPage() {
   const [gformRows, setGformRows] = useState<GoogleFormPreviewRow[]>([]);
   const [gformSkipRows, setGformSkipRows] = useState<Record<number, boolean>>({});
   const [gformApplyRes, setGformApplyRes] = useState<GoogleFormApplyResult | null>(null);
+  const [gformError, setGformError] = useState<string | null>(null);
   const [gformBusy, setGformBusy] = useState(false);
 
   const [simScenario, setSimScenario] = useState<WhatIfScenarioType>("STAFF_UNAVAILABLE");
@@ -112,8 +133,16 @@ export default function AnalyticsPage() {
 
   async function handleImport(mode: "preview" | "apply") {
     if (!csvFile || importBusy) return;
-    setImportBusy(true);
+    setImportError(null);
     setError(null);
+    if (csvFile.size > MAX_CSV_UPLOAD_BYTES) {
+      const sizeMb = (csvFile.size / (1024 * 1024)).toFixed(1);
+      setImportError(
+        `File '${csvFile.name}' (${sizeMb} MB) exceeds the 10 MB / 5,000-row upload limit. Use Flexible CSV Ingestion below to extract a safe sample or split the CSV before importing.`
+      );
+      return;
+    }
+    setImportBusy(true);
     try {
       const job =
         mode === "preview"
@@ -130,26 +159,56 @@ export default function AnalyticsPage() {
       setImportResult(job);
       await loadAnalytics();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "CSV import failed.");
+      const msg = err instanceof ApiError ? err.message : "CSV import failed.";
+      setImportError(msg);
+      setError(msg);
     } finally {
       setImportBusy(false);
     }
   }
 
-  async function handleGformPreview() {
-    if (!gformFile || gformBusy) return;
+  async function runGformPreviewWithFile(targetFile: File) {
     setGformBusy(true);
     setError(null);
+    setGformError(null);
     setGformApplyRes(null);
     try {
-      const prev = await api.previewGoogleFormCsv({ file: gformFile });
+      const prev = await api.previewGoogleFormCsv({ file: targetFile });
       setGformPreview(prev);
       setGformRows(prev.rows);
       setGformSkipRows({});
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Google Form CSV preview failed.");
+      const msg = err instanceof ApiError ? err.message : "CSV preview failed.";
+      setGformError(msg);
+      setError(msg);
     } finally {
       setGformBusy(false);
+    }
+  }
+
+  async function handleGformPreview() {
+    if (!gformFile || gformBusy) return;
+    if (gformFile.size > MAX_CSV_UPLOAD_BYTES) {
+      const sizeMb = (gformFile.size / (1024 * 1024)).toFixed(1);
+      setGformError(
+        `File '${gformFile.name}' (${sizeMb} MB) exceeds the 10 MB limit. Click 'Extract Safe Sample' to slice the first ${SAFE_SAMPLE_MAX_ROWS} rows within 8 MB.`
+      );
+      return;
+    }
+    await runGformPreviewWithFile(gformFile);
+  }
+
+  async function handleExtractAndPreviewSample() {
+    if (!gformFile || gformBusy) return;
+    setGformError(null);
+    setError(null);
+    try {
+      const sampled = await extractSafeCsvSample(gformFile);
+      setGformFile(sampled);
+      await runGformPreviewWithFile(sampled);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unable to extract CSV sample.";
+      setGformError(msg);
     }
   }
 
@@ -157,6 +216,7 @@ export default function AnalyticsPage() {
     if (!gformFile || gformBusy) return;
     setGformBusy(true);
     setError(null);
+    setGformError(null);
     try {
       const overrides = gformRows.map((r) => ({
         row_number: r.row_number,
@@ -170,7 +230,9 @@ export default function AnalyticsPage() {
       setGformApplyRes(res);
       await loadAnalytics();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Google Form CSV apply failed.");
+      const msg = err instanceof ApiError ? err.message : "CSV apply failed.";
+      setGformError(msg);
+      setError(msg);
     } finally {
       setGformBusy(false);
     }
@@ -586,7 +648,11 @@ export default function AnalyticsPage() {
                         id="csv-file"
                         type="file"
                         accept=".csv,text/csv"
-                        onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)}
+                        onChange={(e) => {
+                          setCsvFile(e.target.files?.[0] ?? null);
+                          setImportError(null);
+                          setImportResult(null);
+                        }}
                         className="mt-1 block w-full text-xs text-slate-600"
                       />
                     </div>
@@ -597,7 +663,7 @@ export default function AnalyticsPage() {
                         onClick={() => handleImport("preview")}
                         className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                       >
-                        Preview Import
+                        {importBusy ? "Working..." : "Preview Import"}
                       </button>
                       <button
                         type="button"
@@ -605,10 +671,18 @@ export default function AnalyticsPage() {
                         onClick={() => handleImport("apply")}
                         className="rounded bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                       >
-                        Apply Import
+                        {importBusy ? "Working..." : "Apply Import"}
                       </button>
                     </div>
                   </div>
+                  {importError && (
+                    <div
+                      role="alert"
+                      className="mt-3 rounded border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+                    >
+                      {importError}
+                    </div>
+                  )}
                   {importResult && (
                     <div className="mt-4 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
                       <div className="font-semibold text-slate-800">
@@ -687,10 +761,10 @@ export default function AnalyticsPage() {
                   Flexible CSV Ingestion — Auto-Categorization & Task Assignment
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
-                  Upload any staff/applicant CSV file (Google Forms, spreadsheets, HR exports; up to
-                  2,000 rows / 10 MB). Staffline automatically separates new applicants from
-                  existing staff, assigns missing required credentials, and lets you manually edit
-                  any row before applying.
+                  Upload any staff/applicant CSV file or public healthcare workforce CSV (Google
+                  Forms, spreadsheets, HRSA/CMS exports; up to 5,000 rows / 10 MB). Staffline
+                  automatically separates new applicants from existing staff, assigns missing
+                  required credentials, and lets you manually edit any row before applying.
                 </p>
 
                 <div className="mt-4 flex flex-wrap items-end gap-4">
@@ -706,6 +780,7 @@ export default function AnalyticsPage() {
                         setGformFile(e.target.files?.[0] ?? null);
                         setGformPreview(null);
                         setGformApplyRes(null);
+                        setGformError(null);
                       }}
                       className="mt-1 block text-xs text-slate-600"
                     />
@@ -718,10 +793,20 @@ export default function AnalyticsPage() {
                   >
                     {gformBusy ? "Processing..." : "Preview & Categorize"}
                   </button>
+                  {gformFile && gformFile.size > MAX_CSV_UPLOAD_BYTES && (
+                    <button
+                      type="button"
+                      disabled={gformBusy}
+                      onClick={handleExtractAndPreviewSample}
+                      className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      Extract Safe Sample (&le; 8 MB) &amp; Preview
+                    </button>
+                  )}
                   {gformPreview && (
                     <button
                       type="button"
-                      disabled={!gformFile || gformBusy}
+                      disabled={!gformFile || gformBusy || gformPreview.valid_rows === 0}
                       onClick={handleGformApply}
                       className="rounded bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                     >
@@ -735,6 +820,26 @@ export default function AnalyticsPage() {
                     Add / Edit Staff Manually
                   </Link>
                 </div>
+
+                {gformError && (
+                  <div
+                    role="alert"
+                    className="mt-3 rounded border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+                  >
+                    {gformError}
+                  </div>
+                )}
+
+                {gformPreview && gformPreview.valid_rows === 0 && (
+                  <div
+                    role="alert"
+                    className="mt-3 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+                  >
+                    All {gformPreview.total_rows} row(s) were marked invalid (missing recognizable
+                    email/name or HRSA/CMS county/facility columns). Fix or extract a valid CSV
+                    before applying.
+                  </div>
+                )}
 
                 {gformApplyRes && (
                   <div

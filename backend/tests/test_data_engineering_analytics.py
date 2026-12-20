@@ -395,3 +395,42 @@ def test_google_form_csv_categorization_auto_assignment_and_manual_overrides(
     assert created_staff is not None
     assert created_staff.department == "ICU"  # manual override applied
     assert created_staff.job_role == "ICU Nurse"
+
+
+def test_hrsa_ahrf_and_hpsa_public_csv_ingestion(client: TestClient, db, actors):
+    admin = actors["admin"]
+
+    hrsa_csv = (
+        b"fips_st_cnty,cnty_name,st_abbrev,md_nf_2022,rn_2022\n"
+        b"01001,Autauga,AL,28,312\n"
+        b"06037,Los Angeles,CA,34200,89500\n"
+    )
+
+    prev = client.post(
+        "/api/data-engineering/forms/preview",
+        headers=auth_headers(admin),
+        files={"file": ("ahrfcy2024_sample.csv", hrsa_csv, "text/csv")},
+    )
+    assert prev.status_code == 200
+    pdata = prev.json()
+    assert pdata["valid_rows"] == 2
+    assert pdata["category_summary"]["NEW_APPLICANT_ONBOARDING"] == 2
+    assert pdata["rows"][0]["staff_code"] == "HRSA-01001"
+    assert pdata["rows"][0]["work_email"].endswith("@staffline.local")
+
+    applied = client.post(
+        "/api/data-engineering/forms/apply",
+        headers=auth_headers(admin),
+        files={"file": ("ahrfcy2024_sample.csv", hrsa_csv, "text/csv")},
+    )
+    assert applied.status_code == 200
+    assert applied.json()["new_staff_created"] == 2
+
+    # Re-preview classifies imported HRSA records as existing instead of failing
+    reprev = client.post(
+        "/api/data-engineering/forms/preview",
+        headers=auth_headers(admin),
+        files={"file": ("ahrfcy2024_sample.csv", hrsa_csv, "text/csv")},
+    )
+    assert reprev.status_code == 200
+    assert reprev.json()["category_summary"]["NEW_APPLICANT_ONBOARDING"] == 0

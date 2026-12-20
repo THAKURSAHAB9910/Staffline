@@ -126,6 +126,19 @@ test("admin runs ETL and CSV import on analytics page, manager sees scoped depar
   await page.getByRole("button", { name: "Apply Import" }).click();
   await expect(page.getByText(/APPLIED · 1 valid \/ 0 invalid \/ 1 inserted/)).toBeVisible();
 
+  // Flexible CSV ingestion with HRSA AHRF-style county columns (ahrfcy2024 sample)
+  const hrsaPath = path.join(os.tmpdir(), "ahrfcy2024_sample.csv");
+  fs.writeFileSync(
+    hrsaPath,
+    "fips_st_cnty,cnty_name,st_abbrev,rn_2022\n01003,Baldwin,AL,1420\n",
+    "utf-8"
+  );
+  await page.locator("#gform-file").setInputFiles(hrsaPath);
+  await page.getByRole("button", { name: "Preview & Categorize" }).click();
+  await expect(page.getByText(/HRSA-01003|Baldwin/)).toBeVisible();
+  await page.getByRole("button", { name: "Apply Categorized Assignments" }).click();
+  await expect(page.getByText(/Applied Google Form import: 1 new staff created/i)).toBeVisible();
+
   // Sign out and verify Staff user cannot see Analytics nav or access analytics
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login/);
