@@ -14,6 +14,7 @@ const DEMO_ACCOUNTS = [
 export default function LoginPage() {
   const { login } = useAuth();
   const router = useRouter();
+  const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +51,57 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+        <div className="mt-5 grid grid-cols-2 rounded-md border border-slate-200 bg-slate-50 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setMode("login")}
+            className={`rounded py-1.5 transition ${
+              mode === "login" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Log in
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("signup")}
+            className={`rounded py-1.5 transition ${
+              mode === "signup" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Sign up
+          </button>
+        </div>
+
+        {mode === "signup" ? (
+          <div className="mt-6 space-y-4">
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+              <h2 className="font-semibold text-slate-900">Organization-Provisioned Access</h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                For healthcare workforce compliance and role-based access control, Staffline does
+                not allow open public self-registration.
+              </p>
+              <ul className="mt-3 list-disc space-y-1 pl-4 text-xs text-slate-600">
+                <li>
+                  Contact your department <strong>Administrator</strong> to provision your staff
+                  profile and initial credentials.
+                </li>
+                <li>
+                  Administrators can create accounts via <strong>Staff Directory</strong>{" "}
+                  (<code className="rounded bg-slate-200 px-1">/staff</code>) or bulk CSV import (
+                  <code className="rounded bg-slate-200 px-1">/analytics</code>).
+                </li>
+              </ul>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMode("login")}
+              className="w-full rounded bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            >
+              Back to Log in
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           {error && (
             <div
               role="alert"
@@ -97,6 +148,7 @@ export default function LoginPage() {
             {submitting ? "Signing in..." : "Sign in"}
           </button>
         </form>
+        )}
 
         <div className="mt-6 border-t border-slate-200 pt-4">
           <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
